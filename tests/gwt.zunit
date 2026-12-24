@@ -1329,6 +1329,178 @@ echo "$@" >> '"$git_log"'
 }
 
 # =============================================================================
+# --prune --delete-branch Tests
+# =============================================================================
+
+@test 'gwt --prune --delete-branch deletes a merged branch' {
+    create_test_repo
+    git worktree add -q -b test/eng-8140-merged "$PARENT_DIR/test-repo-eng-8140" HEAD
+
+    run gwt --prune --delete-branch <<< $'1\ny\nDELETE'
+
+    assert $state equals 0
+    assert "$output" contains "Branch: will be deleted"
+    assert "$output" does_not_contain "Branches are kept"
+    [[ ! -d "$PARENT_DIR/test-repo-eng-8140" ]]
+    assert $? equals 0
+    assert "$(git branch --list test/eng-8140-merged)" is_empty
+    cleanup_test_repo
+}
+
+@test 'gwt --prune --delete-branch keeps an unmerged branch on ENTER' {
+    create_test_repo
+    git worktree add -q -b test/eng-8141-keep "$PARENT_DIR/test-repo-eng-8141" HEAD
+    git -C "$PARENT_DIR/test-repo-eng-8141" commit -q --allow-empty -m "work"
+
+    run gwt --prune --delete-branch <<< $'1\ny\n\nDELETE'
+
+    assert $state equals 0
+    assert "$output" contains "Branch: kept unless you type its name"
+    [[ ! -d "$PARENT_DIR/test-repo-eng-8141" ]]
+    assert $? equals 0
+    git show-ref --verify --quiet refs/heads/test/eng-8141-keep
+    assert $? equals 0
+    cleanup_test_repo
+}
+
+@test 'gwt --prune --delete-branch deletes an unmerged branch when its name is typed' {
+    create_test_repo
+    git worktree add -q -b test/eng-8142-typed "$PARENT_DIR/test-repo-eng-8142" HEAD
+    git -C "$PARENT_DIR/test-repo-eng-8142" commit -q --allow-empty -m "work"
+    local hash=$(git rev-parse --short test/eng-8142-typed)
+
+    run gwt --prune --delete-branch <<< $'1\ny\ntest/eng-8142-typed\nDELETE'
+
+    assert $state equals 0
+    assert "$output" contains "Deleted branch test/eng-8142-typed (was $hash)"
+    assert "$(git branch --list test/eng-8142-typed)" is_empty
+    cleanup_test_repo
+}
+
+@test 'gwt --prune --delete-branch removes nothing without DELETE' {
+    create_test_repo
+    git worktree add -q -b test/eng-8143-wrong "$PARENT_DIR/test-repo-eng-8143" HEAD
+    git -C "$PARENT_DIR/test-repo-eng-8143" commit -q --allow-empty -m "work"
+
+    run gwt --prune --delete-branch <<< $'1\ny\ntest/eng-8143-wrong\nwrong'
+
+    assert $state equals 0
+    assert "$output" contains "Cancelled"
+    assert "$PARENT_DIR/test-repo-eng-8143" is_dir
+    git show-ref --verify --quiet refs/heads/test/eng-8143-wrong
+    assert $? equals 0
+    cleanup_test_repo
+}
+
+@test 'gwt --prune --delete-branch asks about a merged child when its base is selected too' {
+    create_test_repo
+    git worktree add -q -b feature/eng-8144-base "$PARENT_DIR/test-repo-eng-8144" HEAD
+    git -C "$PARENT_DIR/test-repo-eng-8144" commit -q --allow-empty -m "base work"
+    cd "$PARENT_DIR/test-repo-eng-8144"
+    gwt --stack test/eng-8145-child >/dev/null 2>&1
+    cd "$REPO_DIR"
+
+    run gwt --prune --delete-branch <<< $'all\ny\n\n\nDELETE'
+
+    assert $state equals 0
+    assert "$(grep -c 'Type the branch name' <<< "$output")" same_as "2"
+    git show-ref --verify --quiet refs/heads/feature/eng-8144-base
+    assert $? equals 0
+    git show-ref --verify --quiet refs/heads/test/eng-8145-child
+    assert $? equals 0
+    cleanup_test_repo
+}
+
+@test 'gwt --prune --delete-branch never deletes the main branch' {
+    create_test_repo
+    git checkout -q -b feature/elsewhere
+    git worktree add -q "$PARENT_DIR/test-repo-main" main
+
+    run gwt --prune --delete-branch <<< $'1\ny\nDELETE'
+
+    assert $state equals 0
+    assert "$output" contains "Branch: kept (main branch)"
+    git show-ref --verify --quiet refs/heads/main
+    assert $? equals 0
+    cleanup_test_repo
+}
+
+@test 'gwt --prune --delete-branch reads the base of a missing worktree from the registry' {
+    create_test_repo
+    git checkout -q -b feature/prune-registry-base
+    git commit -q --allow-empty -m "base work"
+    gwt --stack test/eng-8146-missing >/dev/null 2>&1
+    cd "$REPO_DIR"
+    rm -rf "$PARENT_DIR/test-repo-eng-8146"
+
+    run gwt --prune --delete-branch <<< $'1\ny\nDELETE'
+
+    assert $state equals 0
+    assert "$(git worktree list | grep -c eng-8146)" same_as "0"
+    assert "$(git branch --list test/eng-8146-missing)" is_empty
+    cleanup_test_repo
+}
+
+@test 'gwt --prune --delete-branch asks for the name when the merge state is unknown' {
+    create_test_repo
+    git branch -m main trunk
+    git worktree add -q -b test/eng-8147-unknown "$PARENT_DIR/test-repo-eng-8147" HEAD
+
+    run gwt --prune --delete-branch <<< $'1\ny\n\nDELETE'
+
+    assert $state equals 0
+    assert "$output" contains "Type the branch name"
+    git show-ref --verify --quiet refs/heads/test/eng-8147-unknown
+    assert $? equals 0
+    cleanup_test_repo
+}
+
+@test 'gwt --prune --delete-branch keeps the branch of a worktree it could not remove' {
+    create_test_repo
+    git worktree add -q -b test/eng-8148-locked "$PARENT_DIR/test-repo-eng-8148" HEAD
+    git worktree lock "$PARENT_DIR/test-repo-eng-8148"
+
+    run gwt --prune --delete-branch <<< $'1\ny\nDELETE'
+
+    assert $state equals 1
+    assert "$output" contains "Branch: will be deleted"
+    assert "$output" does_not_contain "cannot delete branch"
+    git show-ref --verify --quiet refs/heads/test/eng-8148-locked
+    assert $? equals 0
+    cleanup_test_repo
+}
+
+@test 'gwt --prune --delete-branch returns 1 when git refuses to delete a branch' {
+    create_test_repo
+    git worktree add -q -b test/eng-8149-shared "$PARENT_DIR/test-repo-eng-8149" HEAD
+    git worktree add -q --force "$PARENT_DIR/test-repo-eng-8150" test/eng-8149-shared
+
+    run gwt --prune --delete-branch <<< $'1\ny\nDELETE'
+
+    assert $state equals 1
+    git show-ref --verify --quiet refs/heads/test/eng-8149-shared
+    assert $? equals 0
+    cleanup_test_repo
+}
+
+@test 'gwt --prune rejects an unknown option' {
+    create_test_repo
+    git worktree add -q -b test/eng-8151-typo "$PARENT_DIR/test-repo-eng-8151" HEAD
+
+    run gwt --prune --delete-brnch <<< "q"
+
+    assert $state equals 1
+    assert "$output" contains "Unknown --prune option: --delete-brnch"
+    cleanup_test_repo
+}
+
+@test 'gwt --help mentions --prune --delete-branch' {
+    run gwt --help
+
+    assert "$output" contains "--delete-branch"
+}
+
+# =============================================================================
 # Cycle 6: gwt() Edge Case Tests
 # =============================================================================
 

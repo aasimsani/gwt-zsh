@@ -21,7 +21,8 @@ $ARGUMENTS
 | `gwt --root` | `gwt ...` | Navigate to main worktree (ultimate root) |
 | `gwt --info` | `gwt -i` | Show current worktree's stack relationships |
 | `gwt --list` | | List all worktrees with hierarchy indicators |
-| `gwt --prune` | | Interactive multi-select worktree cleanup |
+| `gwt --prune` | | Interactive multi-select worktree cleanup, warns about unmerged commits |
+| `gwt --prune --delete-branch` | | Also delete the branches (type the name to delete an unmerged one) |
 | `gwt --config` | | Configure directories to auto-copy to new worktrees |
 | `gwt --copy-config-dirs <dir>` | | Copy directory when creating worktree |
 | `gwt --list-copy-dirs` | | List configured copy directories |
@@ -64,7 +65,8 @@ gwt ...                            # Back to main
 
 ### Clean up
 ```bash
-gwt --prune                        # Interactive multi-select deletion
+gwt --prune                        # Interactive multi-select deletion (keeps branches)
+gwt --prune --delete-branch        # Also delete the branches
 gwt --list                         # See all worktrees with hierarchy
 ```
 

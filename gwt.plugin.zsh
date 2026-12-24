@@ -10,7 +10,7 @@
 #   --copy-config-dirs <dir>  Copy directory from repo root to worktree (repeatable)
 #   --list                    List worktrees for this repo
 #   --list-copy-dirs          List configured directories to copy
-#   --prune                   Interactive worktree pruning
+#   --prune [--delete-branch] Interactive worktree pruning (optionally delete the branches too)
 #   --setup-skill             Install Claude Code skill globally
 #   --update                  Update gwt to the latest version
 #   --version                 Show version information
@@ -1675,7 +1675,17 @@ _gwt_prune_unmerged() {
 }
 
 # Interactive worktree pruning
+# Usage: _gwt_prune [--delete-branch]
 _gwt_prune() {
+    local arg delete_branch=false
+    for arg in "$@"; do
+        if [[ "$arg" != "--delete-branch" ]]; then
+            _gwt_ui_log error "Unknown --prune option: $arg"
+            return 1
+        fi
+        delete_branch=true
+    done
+
     # Must be in a git repo
     if ! git rev-parse --git-dir > /dev/null 2>&1; then
         _gwt_ui_log error "Not in a git repository"
@@ -1763,7 +1773,13 @@ _gwt_prune() {
     local prune_path head branch base git_status unmerged
     local main_branch="${$(_gwt_get_main_branch)#origin/}"
     local -a has_changes=() changed_files=()
-    local -aU targets
+    local -aU targets doomed=() unmerged_branches=()
+    if $delete_branch; then
+        for prune_path in "${to_prune[@]}"; do
+            branch="${wt_branches[$prune_path]}"
+            [[ -n "$branch" && "$branch" != "$main_branch" ]] && doomed+=("$branch")
+        done
+    fi
     echo ""
     _gwt_ui_header "━━━ Summary ━━━"
     print -P "%F{$GWT_COLOR_DANGER}The following will be permanently deleted:%f"
@@ -1794,7 +1810,8 @@ _gwt_prune() {
             else
                 base=$(git config "gwt.registry.${prune_path:t}.baseBranch" 2>/dev/null)
             fi
-            targets=(${base#origin/} $main_branch)
+            # A base that may be deleted in this run cannot keep the commits safe
+            targets=(${${base#origin/}:|doomed} $main_branch)
             unmerged=$(_gwt_prune_unmerged "$head" "${targets[@]}")
             [[ "$unmerged" == <1-> ]] && _gwt_prune_line "$GWT_COLOR_WARN" "    ⚠" \
                 "$unmerged commit(s) not merged into ${(j: or :)targets}"
@@ -1806,6 +1823,17 @@ _gwt_prune() {
         fi
         [[ "$unmerged" == "unknown" ]] &&
             _gwt_prune_line "$GWT_COLOR_WARN" "    ⚠" "Merge state unknown, so treat it as unmerged"
+
+        if ! $delete_branch || [[ -z "$branch" ]]; then
+            continue
+        elif [[ "$branch" == "$main_branch" ]]; then
+            print -r -- "      Branch: kept (main branch)"
+        elif [[ "$unmerged" == 0 ]]; then
+            print -r -- "      Branch: will be deleted"
+        else
+            print -r -- "      Branch: kept unless you type its name"
+            unmerged_branches+=("$branch")
+        fi
     done
 
     # Warn about uncommitted changes
@@ -1819,12 +1847,23 @@ _gwt_prune() {
 
     # Double confirmation (preserves current safety behavior)
     echo ""
-    print -P "  Total: %B${#to_prune[@]}%b worktree(s) to delete. Branches are kept."
+    local branch_note=""
+    $delete_branch || branch_note=" Branches are kept."
+    print -P "  Total: %B${#to_prune[@]}%b worktree(s) to delete.$branch_note"
     echo ""
     if ! _gwt_ui_confirm "Confirm deletion?"; then
         print -P "  %F{$GWT_COLOR_DIM}Cancelled%f"
         return 0
     fi
+
+    # Each unmerged branch needs its own name typed, or it stays
+    local typed
+    for branch in "${unmerged_branches[@]}"; do
+        echo ""
+        _gwt_prune_line "$GWT_COLOR_WARN" "⚠" "$branch is not merged"
+        typed=$(_gwt_ui_input "Type the branch name to delete it" "ENTER keeps it")
+        [[ "$typed" == "$branch" ]] || doomed=("${(@)doomed:#$branch}")
+    done
 
     local confirm2
     confirm2=$(_gwt_ui_input "Type DELETE to confirm" "DELETE")
@@ -1837,7 +1876,8 @@ _gwt_prune() {
     echo ""
     _gwt_ui_header "Deleting..."
     local err
-    local -i removed=0
+    local -i removed=0 failed=0
+    local -aU delete_branches=()
     for prune_path in "${to_prune[@]}"; do
         # Git refuses a worktree that lost its .git file, so only that case falls back to rm
         if err=$(git worktree remove --force "$prune_path" 2>&1) ||
@@ -1845,6 +1885,8 @@ _gwt_prune() {
                 err=$(rm -rf "$prune_path" 2>&1) }; then
             _gwt_prune_line "$GWT_COLOR_SUCCESS" "✓" "$prune_path"
             removed+=1
+            branch="${wt_branches[$prune_path]}"
+            (( ${doomed[(Ie)$branch]} )) && delete_branches+=("$branch")
         else
             _gwt_prune_line "$GWT_COLOR_DANGER" "✕" "$prune_path: ${err%%$'\n'*}"
         fi
@@ -1852,12 +1894,24 @@ _gwt_prune() {
 
     # Clean up stale worktree references
     git worktree prune
+
+    # Git refuses to delete a branch while a registered worktree uses it, so this runs last
+    for branch in "${delete_branches[@]}"; do
+        if err=$(git branch -D -- "$branch" 2>&1); then
+            _gwt_prune_line "$GWT_COLOR_SUCCESS" "✓" "$err"
+        else
+            _gwt_prune_line "$GWT_COLOR_DANGER" "✕" "${err%%$'\n'*}"
+            failed=1
+        fi
+    done
+
     echo ""
     if (( removed < ${#to_prune[@]} )); then
         _gwt_ui_log warn "Removed $removed of ${#to_prune[@]} worktree(s)"
         return 1
     fi
     _gwt_ui_log success "Done! Removed $removed worktree(s)"
+    return $failed
 }
 
 # Remove conflicting alias (e.g. OMZ git plugin defines gwt='git worktree')
@@ -1892,7 +1946,8 @@ Stacking Options:
 Worktree Management:
   --list                    Interactive worktree picker (↑↓/Ctrl+J,K, ENTER to jump)
   --list --plain            Print flat hierarchical list (no picker)
-  --prune                   Interactive pruning (dependency-aware)
+  --prune                   Interactive pruning (previews changes and unmerged commits)
+  --prune --delete-branch   Also delete each branch (asks for the name of an unmerged one)
   --config                  Configure default directories to copy
   --copy-config-dirs <dir>  Copy directory to worktree (repeatable)
   --list-copy-dirs          List configured directories to copy
@@ -1929,7 +1984,8 @@ Examples:
   gwt --root                     Same as above (navigate to root)
   gwt --info                     Show current worktree's stack relationships
   gwt --list                     List all worktrees (shows hierarchy)
-  gwt --prune                    Remove old worktrees (warns about dependents)
+  gwt --prune                    Remove old worktrees (keeps their branches)
+  gwt --prune --delete-branch    Remove old worktrees and their branches
   gwt --config                   Configure all gwt settings interactively
 HELP
             return 0
@@ -2159,7 +2215,8 @@ LISTHELP
             return 0
             ;;
         --prune)
-            _gwt_prune
+            shift
+            _gwt_prune "$@"
             return $?
             ;;
     esac
@@ -2282,6 +2339,7 @@ LISTHELP
         echo "  --list                    List worktrees for this repo"
         echo "  --list-copy-dirs          List configured directories to copy"
         echo "  --prune                   Interactive worktree pruning"
+        echo "  --prune --delete-branch   Also delete the branches of pruned worktrees"
         echo "  --repair                  Fix broken worktree config (core.bare leak)"
         echo "  --update                  Update gwt to the latest version"
         echo "  --version                 Show version information"
@@ -2488,7 +2546,7 @@ _gwt() {
         '(- :)--list-copy-dirs[list configured copy directories]' \
         '(- :)--config[open interactive settings menu]' \
         '(- :)--list[list worktrees for this repo]' \
-        '(- :)--prune[interactive worktree pruning]' \
+        '(- :)--prune[interactive worktree pruning]::option:(--delete-branch)' \
         '(- :)'{--base,-b}'[navigate to parent worktree]' \
         '(- :)'{--root,-r}'[navigate to main worktree]' \
         '(- :)'{--info,-i}'[show worktree stack relationships]' \
