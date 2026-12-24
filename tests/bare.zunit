@@ -1,0 +1,381 @@
+#!/usr/bin/env zunit
+
+# Tests for bare repositories, each against a real temporary bare clone
+
+# =============================================================================
+# Creating worktrees
+# =============================================================================
+
+@test 'bare: gwt main then gwt feature create worktrees next to the bare directory' {
+    create_bare_repo
+    local before=$(ls "$BARE_DIR")
+
+    gwt_quiet main
+    assert "$PWD" same_as "$PARENT_DIR/repo-main"
+    assert "$PWD/README.md" is_file
+
+    cd "$BARE_DIR"
+    gwt_quiet feature
+    assert "$PWD" same_as "$PARENT_DIR/repo-feature"
+    assert "$(git branch --show-current)" same_as "feature"
+
+    # Git adds worktrees/ and FETCH_HEAD, and gwt adds config.worktree. Nothing else may appear.
+    local added=$(ls "$BARE_DIR" | grep -vxF -e worktrees -e FETCH_HEAD -e config.worktree -e "$before" || true)
+    assert "$added" is_empty
+    cleanup_test_repo
+}
+
+@test 'bare: creating prints no git errors' {
+    create_bare_repo
+
+    run gwt main
+
+    assert $state equals 0
+    assert "$output" does_not_contain "fatal"
+    assert "$output" does_not_contain "Warning"
+    cleanup_test_repo
+}
+
+@test 'bare: the worktree name does not depend on the starting directory' {
+    create_bare_repo
+    gwt_quiet main
+    mkdir sub
+    cd sub
+
+    gwt_quiet feature
+    assert "$PWD" same_as "$PARENT_DIR/repo-feature"
+
+    # A second call enters the same worktree from anywhere
+    gwt_quiet feature
+    assert "$PWD" same_as "$PARENT_DIR/repo-feature"
+    cd "$BARE_DIR/refs"
+    gwt_quiet feature
+    assert "$PWD" same_as "$PARENT_DIR/repo-feature"
+    cleanup_test_repo
+}
+
+@test 'bare: Linear branches use the ticket number' {
+    create_bare_repo
+
+    gwt_quiet aasim/eng-1045-allow-changing-user-types
+
+    assert "$PWD" same_as "$PARENT_DIR/repo-eng-1045"
+    cleanup_test_repo
+}
+
+@test 'bare: a hidden bare directory names worktrees after the project' {
+    create_bare_repo project/.bare
+    echo "gitdir: ./.bare" > "$PARENT_DIR/project/.git"
+    cd "$PARENT_DIR/project"
+
+    gwt_quiet main
+    assert "$PWD" same_as "$PARENT_DIR/project/project-main"
+
+    gwt_quiet --stack feature
+    assert "$PWD" same_as "$PARENT_DIR/project/project-feature"
+    cleanup_test_repo
+}
+
+@test 'bare: works in a path with spaces' {
+    create_bare_repo "my code/my repo.git"
+
+    gwt_quiet main
+    gwt_quiet --stack feature
+
+    assert "$PWD" same_as "$PARENT_DIR/my code/my repo-feature"
+    gwt_quiet ..
+    assert "$PWD" same_as "$PARENT_DIR/my code/my repo-main"
+    cleanup_test_repo
+}
+
+# =============================================================================
+# core.bare
+# =============================================================================
+
+@test 'bare: the repo stays bare and other worktrees keep working' {
+    create_bare_repo
+    git worktree add -q "$PARENT_DIR/plain" -b plain
+    cd "$PARENT_DIR/plain"
+
+    gwt_quiet feature
+
+    assert "$(git rev-parse --is-bare-repository)" same_as "false"
+    assert "$(git -C "$BARE_DIR" rev-parse --is-bare-repository)" same_as "true"
+    run git -C "$PARENT_DIR/plain" status
+    assert $state equals 0
+    run git -C "$BARE_DIR" worktree add "$PARENT_DIR/plain-main" main
+    assert $state equals 0
+    cleanup_test_repo
+}
+
+@test 'bare: --repair heals a repo that an older gwt damaged' {
+    create_bare_repo
+    git config extensions.worktreeConfig true
+    git config --file config.worktree core.bare false
+    assert "$(git rev-parse --is-bare-repository)" same_as "false"
+
+    run gwt --repair
+
+    assert $state equals 0
+    assert "$output" contains "repaired"
+    assert "$(git rev-parse --is-bare-repository)" same_as "true"
+    run git worktree add "$PARENT_DIR/plain-main" main
+    assert $state equals 0
+
+    # A healthy repo needs no second repair
+    run gwt --repair
+    assert "$output" is_empty
+    cleanup_test_repo
+}
+
+@test 'bare: --repair works from a worktree' {
+    create_bare_repo
+    git worktree add -q "$PARENT_DIR/plain" -b plain
+    git config extensions.worktreeConfig true
+    git config --file config.worktree core.bare false
+    cd "$PARENT_DIR/plain"
+
+    run gwt --repair
+
+    assert $state equals 0
+    assert "$(git -C "$BARE_DIR" rev-parse --is-bare-repository)" same_as "true"
+    run git status
+    assert $state equals 0
+    cleanup_test_repo
+}
+
+# =============================================================================
+# Parents and navigation
+# =============================================================================
+
+@test 'bare: --stack works from the bare directory and from a worktree' {
+    create_bare_repo
+
+    # Nothing has main checked out yet, so the bare directory is the parent
+    gwt_quiet --stack one
+    assert "$(_gwt_metadata_get baseBranch)" same_as "main"
+    gwt_quiet ..
+    assert "$PWD" same_as "$BARE_DIR"
+
+    gwt_quiet main
+    cd "$BARE_DIR"
+    gwt_quiet --stack two
+    gwt_quiet ..
+    assert "$PWD" same_as "$PARENT_DIR/repo-main"
+
+    gwt_quiet two
+    gwt_quiet --stack three
+    assert "$(_gwt_metadata_get baseBranch)" same_as "two"
+    gwt_quiet ..
+    assert "$PWD" same_as "$PARENT_DIR/repo-two"
+    cleanup_test_repo
+}
+
+@test 'bare: --from records the worktree of the base branch' {
+    create_bare_repo
+    gwt_quiet develop
+    cd "$BARE_DIR"
+
+    gwt_quiet --from develop feature
+
+    assert "$(_gwt_metadata_get baseBranch)" same_as "develop"
+    assert "$(_gwt_metadata_get baseWorktreePath)" same_as "$PARENT_DIR/repo-develop"
+    cleanup_test_repo
+}
+
+@test 'bare: gwt main records no parent' {
+    create_bare_repo
+    gwt_quiet feature
+
+    # Git copies the current worktree's config, so start from one that has a parent
+    gwt_quiet main
+
+    assert "$PWD" same_as "$PARENT_DIR/repo-main"
+    assert "$(_gwt_metadata_get baseBranch || true)" is_empty
+    assert "$(_gwt_metadata_get baseWorktreePath || true)" is_empty
+    assert "$(_gwt_registry_get_dependents main)" same_as "repo-feature"
+    cleanup_test_repo
+}
+
+@test 'bare: gwt ... goes to the bare directory' {
+    create_bare_repo
+    gwt_quiet feature
+
+    run gwt --info
+    assert "$output" contains "Path: $BARE_DIR"
+
+    gwt_quiet ...
+    assert "$PWD" same_as "$BARE_DIR"
+
+    gwt_quiet ...
+    assert "$PWD" same_as "$BARE_DIR"
+    cleanup_test_repo
+}
+
+@test 'bare: gwt ... goes to the project directory of a hidden bare directory' {
+    create_bare_repo project/.bare
+    echo "gitdir: ./.bare" > "$PARENT_DIR/project/.git"
+    gwt_quiet main
+    gwt_quiet feature
+    # Many users list files after every cd, and that must not end up in the path
+    chpwd() { echo "noise"; }
+
+    run gwt --info
+    assert "$output" contains "Path: $PARENT_DIR/project"
+    assert "$output" does_not_contain ".bare"
+
+    gwt_quiet ...
+    assert "$PWD" same_as "$PARENT_DIR/project"
+    cleanup_test_repo
+}
+
+@test 'bare: gwt ... stays in the repo when no .git file points to a hidden bare directory' {
+    create_bare_repo project/.bare
+    gwt_quiet feature
+
+    gwt_quiet ...
+
+    assert "$PWD" same_as "$PARENT_DIR/project/.bare"
+    cleanup_test_repo
+}
+
+# =============================================================================
+# --list
+# =============================================================================
+
+@test 'bare: --list shows every worktree and leaves out the bare directory' {
+    create_bare_repo
+    gwt_quiet main
+    gwt_quiet feature
+
+    local dir
+    for dir in "$BARE_DIR" "$PARENT_DIR/repo-feature"; do
+        cd "$dir"
+        run gwt --list --plain
+        assert $state equals 0
+        assert "$output" contains "repo-main"
+        assert "$output" contains "repo-feature"
+        assert "$output" does_not_contain "repo.git"
+        assert "$output" does_not_contain "fatal"
+    done
+    cleanup_test_repo
+}
+
+@test 'bare: the --list picker labels the bare directory and can jump to it' {
+    create_bare_repo
+    gwt_quiet feature
+
+    # The picker needs a terminal on stdout. The stub records its rows and picks the first.
+    zmodload zsh/zpty
+    _picker_body() {
+        _gwt_ui_select_one() {
+            shift
+            print -rl -- "$@" > "$TEST_DIR/rows"
+            print -r -- "$1"
+        }
+        gwt --list || true
+        print -r -- "$PWD" > "$TEST_DIR/pwd"
+    }
+    zpty picker _picker_body
+    local ignored
+    while zpty -r picker ignored; do :; done
+    zpty -d picker
+
+    assert "$(head -1 "$TEST_DIR/rows")" contains "(bare)"
+    assert "$(cat "$TEST_DIR/rows")" does_not_contain "★ main"
+    assert "$(cat "$TEST_DIR/pwd")" same_as "$BARE_DIR"
+    cleanup_test_repo
+}
+
+# =============================================================================
+# --prune
+# =============================================================================
+
+@test 'bare: --prune never offers the bare directory' {
+    create_bare_repo
+    gwt_quiet main
+    gwt_quiet feature
+    cd "$BARE_DIR"
+
+    # The stub records what the menu offers and selects nothing
+    _gwt_ui_select_many() { shift; print -rl -- "$@" > "$TEST_DIR/offered"; }
+    run gwt --prune
+
+    assert "$(cat "$TEST_DIR/offered")" contains "repo-main"
+    assert "$(cat "$TEST_DIR/offered")" contains "repo-feature"
+    assert "$(cat "$TEST_DIR/offered")" does_not_contain "repo.git"
+
+    cd "$PARENT_DIR/repo-main"
+    run gwt --prune
+    assert "$(cat "$TEST_DIR/offered")" contains "repo-feature"
+    assert "$(cat "$TEST_DIR/offered")" does_not_contain "repo.git"
+    cleanup_test_repo
+}
+
+@test 'bare: --prune removes a worktree and leaves the repo working' {
+    create_bare_repo
+    gwt_quiet feature
+    cd "$BARE_DIR"
+
+    export GWT_UI_BACKEND=plain
+    run gwt --prune <<< $'1\ny\nDELETE'
+
+    assert $state equals 0
+    assert "$output" contains "Done"
+    [[ ! -d "$PARENT_DIR/repo-feature" ]]
+    assert $? equals 0
+    assert "$(git rev-parse --is-bare-repository)" same_as "true"
+    assert "$(git worktree list --porcelain | grep '^branch ' || true)" is_empty
+    gwt_quiet main
+    assert "$PWD" same_as "$PARENT_DIR/repo-main"
+    cleanup_test_repo
+}
+
+@test 'bare: cascade pruning finds dependents next to the bare directory' {
+    create_bare_repo
+    gwt_quiet parent
+    gwt_quiet --stack child
+    cd "$BARE_DIR"
+
+    _gwt_prune_cascade parent || true
+
+    [[ ! -d "$PARENT_DIR/repo-child" ]]
+    assert $? equals 0
+    assert "$PARENT_DIR/repo-parent" is_dir
+    cleanup_test_repo
+}
+
+# =============================================================================
+# Copied directories and the hook script
+# =============================================================================
+
+@test 'bare: copied directories and the hook come from the base branch worktree' {
+    create_bare_repo
+    gwt_quiet main
+    mkdir -p .gwt .vscode
+    echo "{}" > .vscode/settings.json
+    printf '#!/bin/sh\necho "hook ran in $(pwd)"\n' > .gwt/post-create.sh
+    chmod +x .gwt/post-create.sh
+    cd "$BARE_DIR"
+
+    run gwt --copy-config-dirs .vscode feature
+
+    assert $state equals 0
+    assert "$output" contains "hook ran in $PARENT_DIR/repo-feature"
+    assert "$PARENT_DIR/repo-feature/.vscode/settings.json" is_file
+    cleanup_test_repo
+}
+
+# =============================================================================
+# Detection
+# =============================================================================
+
+@test 'bare: a normal repo is not detected as bare, even with a leaked core.bare=true' {
+    create_test_repo
+
+    assert "$(_gwt_bare_dir || true)" is_empty
+
+    git config core.bare true
+    assert "$(_gwt_bare_dir || true)" is_empty
+    cleanup_test_repo
+}

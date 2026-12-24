@@ -748,6 +748,73 @@ _gwt_migrate_config() {
 }
 
 # =============================================================================
+# Bare Repository Functions
+# =============================================================================
+
+# Print the bare directory that the current worktree or directory belongs to
+# Returns: 1 when the repo is not bare
+_gwt_bare_dir() {
+    local git_common_dir=$(git rev-parse --git-common-dir 2>/dev/null)
+    [[ -z "$git_common_dir" ]] && return 1
+    # Resolve symlinks, because "git worktree list" does
+    local bare_dir="${git_common_dir:A}"
+
+    # A normal repo with a leaked core.bare=true looks the same as a bare "project/.git"
+    [[ "${bare_dir:t}" == ".git" ]] && return 1
+
+    # Git reports a linked worktree as not bare, so read the shared files instead
+    local file
+    for file in config config.worktree; do
+        if [[ "$(git config --file "$bare_dir/$file" --type=bool core.bare 2>/dev/null)" == "true" ]]; then
+            echo "$bare_dir"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Print the directory that "gwt ..." goes to
+# Usage: _gwt_repo_root <git_common_dir>
+_gwt_repo_root() {
+    local bare_dir=$(_gwt_bare_dir)
+    if [[ -z "$bare_dir" ]]; then
+        echo "${1:h}"
+    elif [[ "$(cd -q "${bare_dir:h}" 2>/dev/null && _gwt_bare_dir)" == "$bare_dir" ]]; then
+        # A .git file in the parent directory points to the bare directory
+        echo "${bare_dir:h}"
+    else
+        echo "$bare_dir"
+    fi
+}
+
+# Print the worktree of a bare repo that has a branch checked out
+# Usage: _gwt_branch_worktree <branch> <bare_dir>
+# Returns: 1 when there is none
+_gwt_branch_worktree() {
+    local line wt_path=""
+    while IFS= read -r line; do
+        if [[ "$line" == worktree\ * ]]; then
+            wt_path="${line#worktree }"
+        elif [[ "$line" == "branch refs/heads/$1" && "$wt_path" != "$2" && -d "$wt_path" ]]; then
+            echo "$wt_path"
+            return 0
+        fi
+    done < <(git worktree list --porcelain)
+    return 1
+}
+
+# Move core.bare=true from the shared config to the bare directory's own config.worktree
+# Worktrees that read the shared value stop working once extensions.worktreeConfig is on
+# Usage: _gwt_protect_bare <bare_dir>
+_gwt_protect_bare() {
+    git config --file "$1/config.worktree" core.bare true || return 1
+    git config --file "$1/config" extensions.worktreeConfig true || return 1
+    # This fails when an earlier call already moved the value
+    git config --file "$1/config" --unset-all core.bare 2>/dev/null
+    return 0
+}
+
+# =============================================================================
 # Worktree Metadata Functions (for base branch tracking)
 # =============================================================================
 
@@ -757,6 +824,11 @@ _gwt_migrate_config() {
 _gwt_metadata_set() {
     local base_branch="$1"
     local base_path="$2"
+
+    local bare_dir=$(_gwt_bare_dir)
+    if [[ -n "$bare_dir" ]]; then
+        _gwt_protect_bare "$bare_dir" || return 1
+    fi
 
     # Enable worktree-specific config
     git config extensions.worktreeConfig true 2>/dev/null
@@ -799,6 +871,16 @@ _gwt_health_check() {
     # Only check if extensions.worktreeConfig is enabled
     local wt_config=$(git config extensions.worktreeConfig 2>/dev/null)
     [[ "$wt_config" != "true" ]] && return 0
+
+    local bare_dir=$(_gwt_bare_dir)
+    if [[ -n "$bare_dir" ]]; then
+        # Healthy bare repos keep core.bare out of the shared config
+        if git config --file "$bare_dir/config" core.bare >/dev/null 2>&1; then
+            _gwt_protect_bare "$bare_dir" || return 1
+            print -P "%F{$GWT_COLOR_WARN}gwt:%f repaired bare repo config (moved core.bare=true to config.worktree)"
+        fi
+        return 0
+    fi
 
     # Determine the config.worktree path for current worktree
     local git_dir=$(git rev-parse --git-dir 2>/dev/null) || return 0
@@ -1004,8 +1086,8 @@ _gwt_navigate_root() {
         return 0
     fi
 
-    # Get parent directory of .git (the main worktree path)
-    local main_worktree="${git_common_dir:h}"
+    # Get parent directory of .git (the main worktree path), or the bare repo
+    local main_worktree=$(_gwt_repo_root "$git_common_dir")
 
     # Verify the main worktree exists
     if [[ ! -d "$main_worktree" ]]; then
@@ -1036,7 +1118,7 @@ _gwt_show_info() {
     # Main worktree info (ultimate root)
     local git_common_dir=$(git rev-parse --git-common-dir 2>/dev/null)
     if [[ -n "$git_common_dir" && "$git_common_dir" != ".git" ]]; then
-        local main_worktree="${git_common_dir:h}"
+        local main_worktree=$(_gwt_repo_root "$git_common_dir")
         _gwt_ui_header "Main Worktree"
         print -P "  %F{$GWT_COLOR_DIM}(use %Bgwt ...%b or %Bgwt --root%b to navigate)%f"
         echo ""
@@ -1120,7 +1202,7 @@ _gwt_prune_worktree() {
 # Usage: _gwt_prune_cascade <branch_name>
 _gwt_prune_cascade() {
     local branch="$1"
-    local repo_root=$(git rev-parse --show-toplevel)
+    local repo_root=$(_gwt_bare_dir || git rev-parse --show-toplevel)
     local repo_parent=$(dirname "$repo_root")
 
     local dependents=$(_gwt_registry_get_dependents "$branch")
@@ -1658,7 +1740,7 @@ _gwt_prune() {
         return 1
     fi
 
-    local repo_root=$(git rev-parse --show-toplevel)
+    local repo_root=$(_gwt_bare_dir || git rev-parse --show-toplevel)
 
     # Get list of worktrees (excluding main)
     local -a worktree_paths=()
@@ -1931,7 +2013,8 @@ LISTHELP
                 _gwt_ui_log error "Not in a git repository"
                 return 1
             fi
-            local repo_root=$(git rev-parse --show-toplevel)
+            local bare_dir=$(_gwt_bare_dir)
+            local repo_root=${bare_dir:-$(git rev-parse --show-toplevel)}
             local current_path=$(pwd)
             local found=false
             local wt_path wt_branch wt_base
@@ -2020,6 +2103,7 @@ LISTHELP
                 [[ -n "$wt_base" ]] && prefix="└─ "
                 # Indicate the main worktree
                 [[ "$wt_path" == "$repo_root" ]] && wt_label="${wt_branch} ★ main"
+                [[ "$wt_path" == "$bare_dir" ]] && wt_label="(bare)"
                 # Indicate the current worktree
                 [[ "$wt_path" == "$current_path" ]] && marker=" ← you are here"
 
@@ -2238,9 +2322,23 @@ LISTHELP
     fi
 
     # Get repo root and name
-    local repo_root=$(git rev-parse --show-toplevel)
-    local repo_name=$(basename "$repo_root")
-    local repo_parent=$(dirname "$repo_root")
+    local repo_root repo_name repo_parent
+    local bare_dir=$(_gwt_bare_dir)
+    if [[ -n "$bare_dir" ]]; then
+        # The bare directory has no files to copy and no hook script, so use the main branch's worktree
+        repo_root=$(git rev-parse --show-toplevel 2>/dev/null) ||
+            repo_root=$(_gwt_branch_worktree "$(_gwt_get_main_branch)" "$bare_dir") ||
+            repo_root="$bare_dir"
+        # project/.bare is named after the project
+        repo_name="${bare_dir:t}"
+        [[ "$repo_name" == .* ]] && repo_name="${bare_dir:h:t}"
+        repo_name="${repo_name%.git}"
+        repo_parent="${bare_dir:h}"
+    else
+        repo_root=$(git rev-parse --show-toplevel)
+        repo_name=$(basename "$repo_root")
+        repo_parent=$(dirname "$repo_root")
+    fi
 
     # Try to extract Linear ticket (eng-XXXX pattern, case-insensitive)
     local ticket=$(echo "$branch_name" | grep -oiE 'eng-[0-9]+' | head -1 | tr '[:upper:]' '[:lower:]')
@@ -2305,6 +2403,12 @@ LISTHELP
         fi
     fi
 
+    if [[ -n "$bare_dir" ]]; then
+        # In "gwt main", the main branch would be its own parent
+        [[ "$base_branch" == "$branch_name" ]] && base_branch=""
+        base_worktree_path=$(_gwt_branch_worktree "$base_branch" "$bare_dir") || base_worktree_path="$bare_dir"
+    fi
+
     # Try 1: Branch exists locally
     if git rev-parse --verify "$branch_name" >/dev/null 2>&1; then
         git_error=$(git worktree add "$worktree_path" "$branch_name" 2>&1) && worktree_created=true
@@ -2339,6 +2443,9 @@ LISTHELP
             # Add to central registry (from repo root)
             cd "$repo_root"
             _gwt_registry_add "$repo_name-$worktree_suffix" "$base_branch" "$base_worktree_path"
+        elif [[ -n "$bare_dir" ]]; then
+            # Git copies the current worktree's config, including its parent
+            (cd -q "$worktree_path" && _gwt_metadata_clear)
         fi
 
         echo ""
