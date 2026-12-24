@@ -1176,6 +1176,159 @@ echo "$@" >> '"$git_log"'
 }
 
 # =============================================================================
+# --prune Preview Tests
+# =============================================================================
+
+@test 'gwt --prune preview shows changed file count and last commit' {
+    create_test_repo
+    local worktree_path="$PARENT_DIR/test-repo-eng-8120"
+    git worktree add -q -b test/eng-8120-preview "$worktree_path" HEAD
+    mkdir "$worktree_path/new"
+    touch "$worktree_path/new/a" "$worktree_path/new/b" "$worktree_path/new/c"
+
+    run gwt --prune <<< $'1\nn'
+
+    assert "$output" contains "Changed files: 3"
+    assert "$output" contains "Last commit:   $(git rev-parse --short HEAD) Initial commit ("
+    cleanup_test_repo
+}
+
+@test 'gwt --prune preview counts a single changed file and a clean worktree' {
+    create_test_repo
+    git worktree add -q -b test/eng-8130-one "$PARENT_DIR/test-repo-eng-8130" HEAD
+    git worktree add -q -b test/eng-8131-clean "$PARENT_DIR/test-repo-eng-8131" HEAD
+    echo "changed" > "$PARENT_DIR/test-repo-eng-8130/README.md"
+
+    run gwt --prune <<< $'all\nn'
+
+    assert "$(grep -c 'Changed files: 1$' <<< "$output")" same_as "1"
+    assert "$(grep -c 'Changed files: 0$' <<< "$output")" same_as "1"
+    cleanup_test_repo
+}
+
+@test 'gwt --prune preview says unknown when the status cannot be read' {
+    create_test_repo
+    local worktree_path="$PARENT_DIR/test-repo-eng-8121"
+    git worktree add -q -b test/eng-8121-unknown "$worktree_path" HEAD
+    rm "$worktree_path/.git"
+
+    run gwt --prune <<< $'1\nn'
+
+    assert "$output" contains "Changed files: unknown"
+    cleanup_test_repo
+}
+
+@test 'gwt --prune preview prints a hostile commit subject literally' {
+    create_test_repo
+    git worktree add -q -b test/eng-8122-subject "$PARENT_DIR/test-repo-eng-8122" HEAD
+    git -C "$PARENT_DIR/test-repo-eng-8122" commit -q --allow-empty -m 'x $(echo INJECTED) %F{red}'
+    setopt promptsubst
+
+    run gwt --prune <<< $'1\nn'
+
+    unsetopt promptsubst
+    assert "$output" contains 'x $(echo INJECTED) %F{red}'
+    cleanup_test_repo
+}
+
+@test 'gwt --prune gives no unmerged warning for a merged branch' {
+    create_test_repo
+    git worktree add -q -b test/eng-8123-merged "$PARENT_DIR/test-repo-eng-8123" HEAD
+    git -C "$PARENT_DIR/test-repo-eng-8123" commit -q --allow-empty -m "work"
+    git merge -q --no-ff -m "merge" test/eng-8123-merged
+
+    run gwt --prune <<< $'1\nn'
+
+    assert "$output" contains "Last commit:"
+    assert "$output" does_not_contain "not merged"
+    cleanup_test_repo
+}
+
+@test 'gwt --prune warns about unmerged commits and keeps the branch' {
+    create_test_repo
+    git worktree add -q -b test/eng-8124-unmerged "$PARENT_DIR/test-repo-eng-8124" HEAD
+    git -C "$PARENT_DIR/test-repo-eng-8124" commit -q --allow-empty -m "one"
+    git -C "$PARENT_DIR/test-repo-eng-8124" commit -q --allow-empty -m "two"
+
+    run gwt --prune <<< $'1\ny\nDELETE'
+
+    assert $state equals 0
+    assert "$output" contains "2 commit(s) not merged into main"
+    assert "$output" contains "Branches are kept"
+    [[ ! -d "$PARENT_DIR/test-repo-eng-8124" ]]
+    assert $? equals 0
+    git show-ref --verify --quiet refs/heads/test/eng-8124-unmerged
+    assert $? equals 0
+    cleanup_test_repo
+}
+
+@test 'gwt --prune gives no unmerged warning when only origin/main has the merge' {
+    create_test_repo
+    git worktree add -q -b test/eng-8125-remote "$PARENT_DIR/test-repo-eng-8125" HEAD
+    git -C "$PARENT_DIR/test-repo-eng-8125" commit -q --allow-empty -m "work"
+    git update-ref refs/remotes/origin/main test/eng-8125-remote
+
+    run gwt --prune <<< $'1\nn'
+
+    assert "$output" contains "Last commit:"
+    assert "$output" does_not_contain "not merged"
+    cleanup_test_repo
+}
+
+@test 'gwt --prune compares a stacked branch with its base' {
+    create_test_repo
+    git checkout -q -b feature/prune-base
+    git commit -q --allow-empty -m "base work"
+    gwt --stack test/eng-8126-child >/dev/null 2>&1
+    git commit -q --allow-empty -m "child work"
+    cd "$REPO_DIR"
+
+    run gwt --prune <<< $'1\nn'
+
+    assert "$output" contains "1 commit(s) not merged into feature/prune-base or main"
+    cleanup_test_repo
+}
+
+@test 'gwt --prune gives no unmerged warning when a stacked branch reached main' {
+    create_test_repo
+    git checkout -q -b feature/prune-stale-base
+    gwt --stack test/eng-8127-child >/dev/null 2>&1
+    git commit -q --allow-empty -m "child work"
+    cd "$REPO_DIR"
+    git checkout -q main
+    git merge -q --no-ff -m "merge" test/eng-8127-child
+
+    run gwt --prune <<< $'1\nn'
+
+    assert "$output" contains "Last commit:"
+    assert "$output" does_not_contain "not merged"
+    cleanup_test_repo
+}
+
+@test 'gwt --prune warns that commits on a detached HEAD will be lost' {
+    create_test_repo
+    git worktree add -q --detach "$PARENT_DIR/test-repo-eng-8128" HEAD
+    git -C "$PARENT_DIR/test-repo-eng-8128" commit -q --allow-empty -m "orphan work"
+
+    run gwt --prune <<< $'1\nn'
+
+    assert "$output" contains "(detached)"
+    assert "$output" contains "1 commit(s) on no branch will be lost"
+    cleanup_test_repo
+}
+
+@test 'gwt --prune says the merge state is unknown without a base or main branch' {
+    create_test_repo
+    git branch -m main trunk
+    git worktree add -q -b test/eng-8129-nobase "$PARENT_DIR/test-repo-eng-8129" HEAD
+
+    run gwt --prune <<< $'1\nn'
+
+    assert "$output" contains "Merge state unknown"
+    cleanup_test_repo
+}
+
+# =============================================================================
 # Cycle 6: gwt() Edge Case Tests
 # =============================================================================
 

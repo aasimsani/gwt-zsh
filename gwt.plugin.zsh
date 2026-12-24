@@ -1657,6 +1657,23 @@ _gwt_prune_line() {
     print -r -- "${(V)3}"
 }
 
+# Count the commits on <head> that no <target> branch (or its origin/ copy) contains
+# Prints "unknown" when there is nothing to compare with
+# Usage: _gwt_prune_unmerged <head> <target>...
+_gwt_prune_unmerged() {
+    local head="$1" name ref count=""
+    shift
+    local -a refs=()
+    for name in "$@"; do
+        for ref in "refs/heads/$name" "refs/remotes/origin/$name"; do
+            git show-ref --verify --quiet "$ref" && refs+=("$ref")
+        done
+    done
+    [[ ${#refs[@]} -gt 0 ]] &&
+        count=$(git rev-list --count "$head" --not "${refs[@]}" -- 2>/dev/null)
+    echo "${count:-unknown}"
+}
+
 # Interactive worktree pruning
 _gwt_prune() {
     # Must be in a git repo
@@ -1670,27 +1687,32 @@ _gwt_prune() {
     # Get list of worktrees (excluding the main one and the current one)
     local -a worktree_paths=()
     local -a worktree_display=()
-    local -A wt_locked=()
-    local wt_line wt_path wt_branch main_path=""
+    local -A wt_locked=() wt_heads=() wt_branches=()
+    local wt_line wt_path main_path=""
 
     while IFS= read -r wt_line; do
-        if [[ "$wt_line" == locked* ]]; then
-            wt_locked[$wt_path]=1
-        elif [[ "$wt_line" == worktree* ]]; then
-            wt_path="${wt_line#worktree }"
-            # Git always lists the main worktree first
-            [[ -z "$main_path" ]] && main_path="$wt_path"
-            if [[ "$wt_path" != "$main_path" && "$wt_path" != "$repo_root" ]]; then
-                worktree_paths+=("$wt_path")
-                if [[ -d "$wt_path" ]]; then
-                    wt_branch=$(cd "$wt_path" 2>/dev/null && git branch --show-current 2>/dev/null || echo "detached")
-                    worktree_display+=("● $wt_path ($wt_branch)")
-                else
-                    worktree_display+=("○ $wt_path (missing)")
+        case "$wt_line" in
+            worktree\ *)
+                wt_path="${wt_line#worktree }"
+                # Git always lists the main worktree first
+                [[ -z "$main_path" ]] && main_path="$wt_path"
+                if [[ "$wt_path" != "$main_path" && "$wt_path" != "$repo_root" ]]; then
+                    worktree_paths+=("$wt_path")
                 fi
-            fi
-        fi
+                ;;
+            HEAD\ *) wt_heads[$wt_path]="${wt_line#HEAD }" ;;
+            branch\ *) wt_branches[$wt_path]="${wt_line#branch refs/heads/}" ;;
+            locked*) wt_locked[$wt_path]=1 ;;
+        esac
     done < <(git worktree list --porcelain)
+
+    for wt_path in "${worktree_paths[@]}"; do
+        if [[ -d "$wt_path" ]]; then
+            worktree_display+=("● $wt_path (${wt_branches[$wt_path]:-detached})")
+        else
+            worktree_display+=("○ $wt_path (missing)")
+        fi
+    done
 
     if [[ ${#worktree_paths[@]} -eq 0 ]]; then
         echo ""
@@ -1737,31 +1759,53 @@ _gwt_prune() {
         return 0
     fi
 
-    # Check for uncommitted changes in any selected worktree
-    local prune_path
-    local -a has_changes=()
-    for prune_path in "${to_prune[@]}"; do
-        if [[ -d "$prune_path" ]]; then
-            cd "$prune_path" 2>/dev/null
-            if [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then
-                has_changes+=("$prune_path")
-            fi
-            cd "$repo_root"
-        fi
-    done
-
     # Show summary of what will be deleted
+    local prune_path head branch base git_status unmerged
+    local main_branch="${$(_gwt_get_main_branch)#origin/}"
+    local -a has_changes=() changed_files=()
+    local -aU targets
     echo ""
     _gwt_ui_header "━━━ Summary ━━━"
     print -P "%F{$GWT_COLOR_DANGER}The following will be permanently deleted:%f"
     echo ""
     for prune_path in "${to_prune[@]}"; do
+        head="${wt_heads[$prune_path]}"
+        branch="${wt_branches[$prune_path]}"
+
         if [[ -d "$prune_path" ]]; then
-            local wt_branch=$(cd "$prune_path" 2>/dev/null && git branch --show-current 2>/dev/null || echo "detached")
-            print -P "  %F{$GWT_COLOR_SUCCESS}●%f $prune_path %F{$GWT_COLOR_DIM}($wt_branch)%f"
+            _gwt_prune_line "$GWT_COLOR_SUCCESS" "●" "$prune_path (${branch:-detached})"
+            # Without a .git entry, git would report on a parent repository instead
+            if [[ -e "$prune_path/.git" ]] &&
+                git_status=$(git -C "$prune_path" status --porcelain -uall 2>/dev/null); then
+                changed_files=(${(f)git_status})
+                [[ ${#changed_files[@]} -gt 0 ]] && has_changes+=("$prune_path")
+                print -r -- "      Changed files: ${#changed_files[@]}"
+            else
+                print -r -- "      Changed files: unknown"
+            fi
         else
-            print -P "  %F{$GWT_COLOR_DANGER}○%f $prune_path %F{$GWT_COLOR_DIM}(missing)%f"
+            _gwt_prune_line "$GWT_COLOR_DANGER" "○" "$prune_path (${branch:-detached}, missing)"
         fi
+        print -r -- "      Last commit:   ${(V)$(git log -1 --format='%h %s (%cr)' "$head" -- 2>/dev/null):-unknown}"
+
+        if [[ -n "$branch" ]]; then
+            if [[ -e "$prune_path/.git" ]]; then
+                base=$(git -C "$prune_path" config --worktree gwt.baseBranch 2>/dev/null)
+            else
+                base=$(git config "gwt.registry.${prune_path:t}.baseBranch" 2>/dev/null)
+            fi
+            targets=(${base#origin/} $main_branch)
+            unmerged=$(_gwt_prune_unmerged "$head" "${targets[@]}")
+            [[ "$unmerged" == <1-> ]] && _gwt_prune_line "$GWT_COLOR_WARN" "    ⚠" \
+                "$unmerged commit(s) not merged into ${(j: or :)targets}"
+        else
+            unmerged=$(git rev-list --count "$head" --not --branches --tags --remotes -- 2>/dev/null) ||
+                unmerged="unknown"
+            [[ "$unmerged" == <1-> ]] && _gwt_prune_line "$GWT_COLOR_WARN" "    ⚠" \
+                "$unmerged commit(s) on no branch will be lost"
+        fi
+        [[ "$unmerged" == "unknown" ]] &&
+            _gwt_prune_line "$GWT_COLOR_WARN" "    ⚠" "Merge state unknown, so treat it as unmerged"
     done
 
     # Warn about uncommitted changes
@@ -1769,13 +1813,13 @@ _gwt_prune() {
         echo ""
         print -P "%F{$GWT_COLOR_WARN}⚠ WARNING: Uncommitted changes in:%f"
         for prune_path in "${has_changes[@]}"; do
-            print -P "  %F{$GWT_COLOR_WARN}•%f $prune_path"
+            _gwt_prune_line "$GWT_COLOR_WARN" "•" "$prune_path"
         done
     fi
 
     # Double confirmation (preserves current safety behavior)
     echo ""
-    print -P "  Total: %B${#to_prune[@]}%b worktree(s) to delete"
+    print -P "  Total: %B${#to_prune[@]}%b worktree(s) to delete. Branches are kept."
     echo ""
     if ! _gwt_ui_confirm "Confirm deletion?"; then
         print -P "  %F{$GWT_COLOR_DIM}Cancelled%f"
