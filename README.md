@@ -14,6 +14,7 @@ Stop typing `git worktree add ../myrepo-feature ../myrepo-feature feature/branch
 - **Interactive Pruning** - Clean up old worktrees with fzf multi-select (dependency-aware)
 - **List Worktrees** - See all worktrees at a glance with hierarchy indicators
 - **Copy Config Dirs** - Automatically copy `.vscode/`, `.env`, etc. to new worktrees
+- **Link Config Dirs** - Symlink config dirs instead, so one edit reaches every worktree
 - **Tab Completion** - Full zsh autocompletion for all commands, flags, branches, and worktree names
 - **fzf Integration** - Fuzzy-searchable menus (with fallback for non-fzf setups)
 
@@ -126,6 +127,7 @@ Run `gwt --config` to interactively configure all settings.
 ```
 GWT_MAIN_BRANCH=develop
 GWT_COPY_DIRS=.vscode,.env
+GWT_LINK_DIRS=.serena
 GWT_ALIAS=wt
 # GWT_NO_FZF=1
 # GWT_POST_CREATE_CMD=npm install
@@ -135,6 +137,7 @@ GWT_ALIAS=wt
 ```bash
 export GWT_MAIN_BRANCH="main"       # Default base branch (default: "main")
 export GWT_COPY_DIRS=".vscode,.env" # Directories to copy to new worktrees
+export GWT_LINK_DIRS=".serena"      # Directories to symlink into new worktrees
 export GWT_ALIAS="wt"               # Alias for gwt command (default: "wt", "" to disable)
 export GWT_NO_FZF=1                 # Disable fzf menus
 export GWT_POST_CREATE_CMD="npm install"  # Command to run after worktree creation
@@ -387,6 +390,26 @@ gwt feature/new-feature
 # .vscode/ and .idea/ are automatically copied
 ```
 
+### Link Config Directories
+
+Copies drift apart. Link a directory instead when every worktree should share one version of it:
+
+```bash
+# Link specific dirs when creating a worktree (repeatable)
+gwt --link-config-dirs .vscode feature/my-branch
+
+# Or set in config file (~/.config/gwt/config or .gwt/config)
+# GWT_LINK_DIRS=.vscode,.serena
+```
+
+Each link points to the same path in the main worktree. gwt never replaces a directory that already exists in the new worktree or that git tracks. Removing or pruning a worktree deletes only the link.
+
+If a directory is set for both copy and link, gwt links it. A `--copy-config-dirs` flag still beats `GWT_LINK_DIRS`.
+
+- gwt creates links only when it creates a worktree. Existing worktrees don't change.
+- If you delete the directory in the main worktree, its links break.
+- Ignore the directory without a trailing slash (`.vscode`, not `.vscode/`). Git doesn't apply a trailing-slash entry to a symlink, so it would show the link as untracked.
+
 ### Post-Create Hooks
 
 Run a command automatically after every worktree creation:
@@ -421,7 +444,7 @@ Completions are registered automatically for both `gwt` and its alias (default: 
 - Branch names (local and remote, deduplicated) for `--from` and positional arguments
 - Existing worktree branch names for quick navigation
 - Navigation shorthands (`..` for parent, `...` for root)
-- Directory paths for `--copy-config-dirs`
+- Directory paths for `--copy-config-dirs` and `--link-config-dirs`
 
 ### AI Assistant Integration
 
@@ -457,6 +480,7 @@ gwt --help       # Show help
 | `gwt --prune` | | Interactive worktree cleanup |
 | `gwt --config` | | Configure all gwt settings |
 | `gwt --copy-config-dirs <dir>` | | Copy directory when creating worktree |
+| `gwt --link-config-dirs <dir>` | | Symlink directory from main worktree when creating worktree |
 | `gwt --list-copy-dirs` | | List configured directories |
 | `gwt --setup-skill` | `gwt --setup-ai` | Install Claude Code skill globally |
 | `gwt --version` | | Show version |

@@ -22,6 +22,7 @@ A Zsh plugin (`gwt.plugin.zsh`, ~1250 lines) that wraps `git worktree` with smar
 | `gwt --prune` | | Interactive multi-select worktree cleanup |
 | `gwt --config` | | Configure directories to auto-copy to new worktrees |
 | `gwt --copy-config-dirs <dir>` | | Copy specific directory when creating worktree |
+| `gwt --link-config-dirs <dir>` | | Symlink specific directory from main worktree when creating worktree |
 | `gwt --list-copy-dirs` | | List configured copy directories |
 | `gwt --version` | | Show version |
 | `gwt --update` | | Self-update from GitHub |
@@ -107,6 +108,7 @@ git config core.hooksPath .githooks
 ```bash
 export GWT_MAIN_BRANCH="main"              # Default base branch
 export GWT_COPY_DIRS=".vscode,.env"        # Auto-copy directories
+export GWT_LINK_DIRS=".serena"             # Auto-symlink directories from main worktree
 export GWT_ALIAS="wt"                      # Command alias (default: "wt", "" to disable)
 export GWT_NO_FZF=1                        # Disable fzf menus
 export GWT_POST_CREATE_CMD="npm install"   # Run after worktree creation

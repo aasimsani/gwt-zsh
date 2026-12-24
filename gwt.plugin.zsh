@@ -8,6 +8,7 @@
 # Options:
 #   --config                  Configure all gwt settings (interactive)
 #   --copy-config-dirs <dir>  Copy directory from repo root to worktree (repeatable)
+#   --link-config-dirs <dir>  Symlink directory from main worktree to worktree (repeatable)
 #   --list                    List worktrees for this repo
 #   --list-copy-dirs          List configured directories to copy
 #   --prune                   Interactive worktree pruning
@@ -18,6 +19,7 @@
 # Environment Variables:
 #   GWT_MAIN_BRANCH           Default base branch (default: "main")
 #   GWT_COPY_DIRS             Comma-separated list of directories to always copy
+#   GWT_LINK_DIRS             Comma-separated list of directories to always symlink
 #   GWT_ALIAS                 Alias for gwt command (default: "wt", set "" to disable)
 #   GWT_NO_FZF                Set to 1 to disable fzf menus
 #   GWT_POST_CREATE_CMD       Command to run after worktree creation
@@ -521,7 +523,7 @@ _gwt_update() {
 
         # Unset old functions and reload
         echo "Reloading..."
-        unset -f gwt _gwt_update _gwt_config _gwt_config_read _gwt_config_write _gwt_validate_dir _gwt_copy_dirs _gwt_prune 2>/dev/null
+        unset -f gwt _gwt_update _gwt_config _gwt_config_read _gwt_config_write _gwt_validate_dir _gwt_copy_dirs _gwt_link_dirs _gwt_prune 2>/dev/null
         source "$install_dir/gwt.plugin.zsh"
 
         echo "Updated to v$GWT_VERSION!"
@@ -1614,6 +1616,35 @@ _gwt_copy_dirs() {
     done
 }
 
+# Helper function to symlink directories from the main worktree to a new worktree
+_gwt_link_dirs() {
+    local dest_root="$1"
+    shift
+    local dir src dest
+
+    # The main worktree is always listed first. A link into a linked worktree would break on prune.
+    local main_root=$(git worktree list --porcelain | head -1)
+    main_root="${main_root#worktree }"
+
+    for dir in "$@"; do
+        src="$main_root/$dir"
+        dest="$dest_root/$dir"
+        if [[ ! -d "$src" ]]; then
+            echo "Warning: Directory '$src' not found, skipping link" >&2
+        # -L catches dangling links, and ls-files catches tracked dirs that sparse checkout left out
+        elif [[ -e "$dest" || -L "$dest" || -n "$(git -C "$dest_root" ls-files -- "$dir")" ]]; then
+            echo "Warning: '$dir' already exists in the worktree or is tracked by git, skipping link" >&2
+        elif mkdir -p "${dest:h}" && ln -s "$src" "$dest"; then
+            echo "Linked $dir to worktree"
+            if ! git -C "$dest_root" check-ignore -q -- "$dir"; then
+                echo "Note: git does not ignore the link '$dir'. Ignore it as '$dir', without a trailing slash."
+            fi
+        else
+            echo "Warning: Could not link '$dir', skipping" >&2
+        fi
+    done
+}
+
 # Run post-create hook after worktree creation
 # Checks .gwt/post-create.sh first, falls back to GWT_POST_CREATE_CMD env var
 _gwt_run_post_create_hook() {
@@ -1834,6 +1865,7 @@ Worktree Management:
   --config                  Configure default directories to copy
   --copy-config-dirs <dir>  Copy directory to worktree (repeatable)
   --list-copy-dirs          List configured directories to copy
+  --link-config-dirs <dir>  Symlink directory from main worktree (repeatable)
 
 Other Options:
   --setup-skill, --setup-ai Install Claude Code skill globally (~/.claude/skills/)
@@ -1846,6 +1878,7 @@ Other Options:
 Environment Variables:
   GWT_MAIN_BRANCH           Default base branch for new worktrees (default: main)
   GWT_COPY_DIRS             Comma-separated list of directories to always copy
+  GWT_LINK_DIRS             Comma-separated list of directories to always symlink
   GWT_ALIAS                 Alias for gwt command (default: "wt", set "" to disable)
   GWT_UI_BACKEND            Force UI backend: gum | fzf | plain (default: auto)
   GWT_NO_GUM                Set to 1 to skip gum even if installed
@@ -2110,6 +2143,7 @@ LISTHELP
 
     # Parse options
     local -a copy_dirs=()
+    local -aU link_dirs=()
     local branch_name=""
     local stack_from_current=false
     local explicit_base=""
@@ -2144,6 +2178,19 @@ LISTHELP
                     shift 2
                 else
                     echo "Error: --copy-config-dirs requires a directory argument" >&2
+                    return 1
+                fi
+                ;;
+            --link-config-dirs)
+                if [[ -n "$2" && "$2" != --* ]]; then
+                    # Security: Validate directory name
+                    if ! _gwt_validate_dir "$2"; then
+                        return 1
+                    fi
+                    link_dirs+=("${2%/}")
+                    shift 2
+                else
+                    echo "Error: --link-config-dirs requires a directory argument" >&2
                     return 1
                 fi
                 ;;
@@ -2199,6 +2246,15 @@ LISTHELP
         fi
     fi
 
+    # Add link dirs from config, unless a --copy-config-dirs flag names the same dir
+    local link_dir
+    for link_dir in "${(@s:,:)$(_gwt_config_resolve "GWT_LINK_DIRS" "")}"; do
+        link_dir="${link_dir%/}"
+        if _gwt_validate_dir "$link_dir" 2>/dev/null && [[ -z ${(M)copy_dirs:#$link_dir(/|)} ]]; then
+            link_dirs+=("$link_dir")
+        fi
+    done
+
     # Add dirs from config (env var > local > global)
     local resolved_copy_dirs=$(_gwt_config_resolve "GWT_COPY_DIRS" "")
     if [[ -n "$resolved_copy_dirs" ]]; then
@@ -2210,6 +2266,11 @@ LISTHELP
         done
     fi
 
+    # A dir that will be linked is not copied
+    for link_dir in "${link_dirs[@]}"; do
+        copy_dirs=("${(@)copy_dirs:#$link_dir(/|)}")
+    done
+
     if [[ -z "$branch_name" ]]; then
         echo "Usage: gwt [options] <branch-name>"
         echo "       gwt --config | --list | --prune | --update | --version"
@@ -2217,6 +2278,7 @@ LISTHELP
         echo "Options:"
         echo "  --config                  Configure all gwt settings"
         echo "  --copy-config-dirs <dir>  Copy directory to worktree (repeatable)"
+        echo "  --link-config-dirs <dir>  Symlink directory from main worktree (repeatable)"
         echo "  --list                    List worktrees for this repo"
         echo "  --list-copy-dirs          List configured directories to copy"
         echo "  --prune                   Interactive worktree pruning"
@@ -2226,6 +2288,7 @@ LISTHELP
         echo ""
         echo "Environment Variables:"
         echo "  GWT_COPY_DIRS  Comma-separated list of directories to always copy"
+        echo "  GWT_LINK_DIRS  Comma-separated list of directories to always symlink"
         echo "  GWT_ALIAS      Alias for gwt command (default: \"wt\", set \"\" to disable)"
         echo ""
         echo "Examples:"
@@ -2328,6 +2391,11 @@ LISTHELP
         # Copy configured directories
         if [[ ${#copy_dirs[@]} -gt 0 ]]; then
             _gwt_copy_dirs "$repo_root" "$worktree_path" "${copy_dirs[@]}"
+        fi
+
+        # Link after copying, so that a copy never lands on a link to the shared source
+        if [[ ${#link_dirs[@]} -gt 0 ]]; then
+            _gwt_link_dirs "$worktree_path" "${link_dirs[@]}"
         fi
 
         # Store metadata if we have a base branch (--stack or --from was used)
@@ -2433,6 +2501,7 @@ _gwt() {
         '(--stack -s --from -f)'{--stack,-s}'[create worktree from current branch]' \
         '(--stack -s --from -f)'{--from,-f}'[create worktree from base branch]:base branch:->branches' \
         '*--copy-config-dirs[copy directory to new worktree]:directory:_directories' \
+        '*--link-config-dirs[symlink directory from main worktree]:directory:_directories' \
         '::branch or navigation:->positional' \
         && ret=0
 
