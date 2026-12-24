@@ -1106,6 +1106,75 @@ echo "$@" >> '"$git_log"'
     cleanup_test_repo
 }
 
+@test 'gwt --prune from a linked worktree never offers the main repository' {
+    create_test_repo
+    git worktree add -q -b test/eng-8110-here "$PARENT_DIR/test-repo-eng-8110" HEAD
+    git worktree add -q -b test/eng-8111-other "$PARENT_DIR/test-repo-eng-8111" HEAD
+    cd "$PARENT_DIR/test-repo-eng-8110"
+
+    run gwt --prune <<< "q"
+
+    assert $state equals 0
+    assert "$output" contains "test-repo-eng-8111"
+    assert "$output" does_not_contain "/test-repo ("
+    assert "$output" does_not_contain "test-repo-eng-8110"
+    cleanup_test_repo
+}
+
+@test 'gwt --prune keeps a locked worktree and shows why' {
+    create_test_repo
+    local worktree_path="$PARENT_DIR/test-repo-eng-8112"
+    git worktree add -q -b test/eng-8112-locked "$worktree_path" HEAD
+    git worktree lock --reason "keep me" "$worktree_path"
+
+    run gwt --prune <<< $'1\ny\nDELETE'
+
+    assert $state equals 1
+    assert "$output" contains "keep me"
+    assert "$output" contains "Removed 0 of 1"
+    assert "$worktree_path/README.md" is_file
+    cleanup_test_repo
+}
+
+@test 'gwt --prune keeps a locked worktree that lost its .git file' {
+    create_test_repo
+    local worktree_path="$PARENT_DIR/test-repo-eng-8113"
+    git worktree add -q -b test/eng-8113-locked "$worktree_path" HEAD
+    git worktree lock "$worktree_path"
+    rm "$worktree_path/.git"
+
+    run gwt --prune <<< $'1\ny\nDELETE'
+
+    assert $state equals 1
+    assert "$worktree_path/README.md" is_file
+    cleanup_test_repo
+}
+
+@test 'gwt --prune removes a worktree that lost its .git file' {
+    create_test_repo
+    local worktree_path="$PARENT_DIR/test-repo-eng-8114"
+    git worktree add -q -b test/eng-8114-broken "$worktree_path" HEAD
+    rm "$worktree_path/.git"
+
+    run gwt --prune <<< $'1\ny\nDELETE'
+
+    assert $state equals 0
+    [[ ! -e "$worktree_path" ]]
+    assert $? equals 0
+    cleanup_test_repo
+}
+
+@test 'gwt --prune counts a worktree once when it is selected twice' {
+    create_test_repo
+    git worktree add -q -b test/eng-8115-twice "$PARENT_DIR/test-repo-eng-8115" HEAD
+
+    run gwt --prune <<< $'1 1\ny\nDELETE'
+
+    assert $state equals 0
+    assert "$output" contains "Removed 1 worktree(s)"
+    cleanup_test_repo
+}
+
 # =============================================================================
 # Cycle 6: gwt() Edge Case Tests
 # =============================================================================

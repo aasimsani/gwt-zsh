@@ -1650,6 +1650,13 @@ _gwt_run_post_create_hook() {
     fi
 }
 
+# Print a colored glyph, then <text> literally (print -P would run a $(...) inside it)
+# Usage: _gwt_prune_line <color> <glyph> <text>
+_gwt_prune_line() {
+    print -Pn "  %F{$1}$2%f "
+    print -r -- "${(V)3}"
+}
+
 # Interactive worktree pruning
 _gwt_prune() {
     # Must be in a git repo
@@ -1660,16 +1667,20 @@ _gwt_prune() {
 
     local repo_root=$(git rev-parse --show-toplevel)
 
-    # Get list of worktrees (excluding main)
+    # Get list of worktrees (excluding the main one and the current one)
     local -a worktree_paths=()
     local -a worktree_display=()
-    local wt_line wt_path wt_branch
+    local -A wt_locked=()
+    local wt_line wt_path wt_branch main_path=""
 
     while IFS= read -r wt_line; do
-        if [[ "$wt_line" == worktree* ]]; then
+        if [[ "$wt_line" == locked* ]]; then
+            wt_locked[$wt_path]=1
+        elif [[ "$wt_line" == worktree* ]]; then
             wt_path="${wt_line#worktree }"
-            # Skip the main worktree
-            if [[ "$wt_path" != "$repo_root" ]]; then
+            # Git always lists the main worktree first
+            [[ -z "$main_path" ]] && main_path="$wt_path"
+            if [[ "$wt_path" != "$main_path" && "$wt_path" != "$repo_root" ]]; then
                 worktree_paths+=("$wt_path")
                 if [[ -d "$wt_path" ]]; then
                     wt_branch=$(cd "$wt_path" 2>/dev/null && git branch --show-current 2>/dev/null || echo "detached")
@@ -1719,6 +1730,7 @@ _gwt_prune() {
             to_prune+=("$extracted_path")
         fi
     done <<< "$selected"
+    to_prune=("${(@u)to_prune}")
 
     if [[ ${#to_prune[@]} -eq 0 ]]; then
         _gwt_ui_log info "Nothing selected"
@@ -1780,22 +1792,28 @@ _gwt_prune() {
     # Delete all selected worktrees
     echo ""
     _gwt_ui_header "Deleting..."
+    local err
+    local -i removed=0
     for prune_path in "${to_prune[@]}"; do
-        cd "$repo_root"
-        git worktree remove --force "$prune_path" 2>/dev/null || git worktree remove "$prune_path" 2>/dev/null
-
-        # If directory still exists, remove it
-        if [[ -d "$prune_path" ]]; then
-            rm -rf "$prune_path"
+        # Git refuses a worktree that lost its .git file, so only that case falls back to rm
+        if err=$(git worktree remove --force "$prune_path" 2>&1) ||
+            { [[ ! -e "$prune_path/.git" && -z "${wt_locked[$prune_path]}" ]] &&
+                err=$(rm -rf "$prune_path" 2>&1) }; then
+            _gwt_prune_line "$GWT_COLOR_SUCCESS" "✓" "$prune_path"
+            removed+=1
+        else
+            _gwt_prune_line "$GWT_COLOR_DANGER" "✕" "$prune_path: ${err%%$'\n'*}"
         fi
-        _gwt_ui_log success "$prune_path"
     done
 
     # Clean up stale worktree references
-    cd "$repo_root"
     git worktree prune
     echo ""
-    _gwt_ui_log success "Done! Removed ${#to_prune[@]} worktree(s)"
+    if (( removed < ${#to_prune[@]} )); then
+        _gwt_ui_log warn "Removed $removed of ${#to_prune[@]} worktree(s)"
+        return 1
+    fi
+    _gwt_ui_log success "Done! Removed $removed worktree(s)"
 }
 
 # Remove conflicting alias (e.g. OMZ git plugin defines gwt='git worktree')
