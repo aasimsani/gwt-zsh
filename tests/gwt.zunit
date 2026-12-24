@@ -197,6 +197,255 @@
 }
 
 # =============================================================================
+# Occupied Worktree Path Tests
+# =============================================================================
+
+@test 'Refuses a path held by another branch when there is no terminal' {
+    create_test_repo
+    git worktree add -q -b me/eng-7-first "$PARENT_DIR/test-repo-eng-7" HEAD
+
+    gwt_here me/eng-7-second
+
+    assert $state equals 1
+    assert "$output" contains "test-repo-eng-7 already exists and is a worktree for branch 'me/eng-7-first', not 'me/eng-7-second'"
+    assert "$output" contains "test-repo-eng-7-2"
+    assert "$output" contains "No interactive terminal"
+    assert "$PWD" same_as "$REPO_DIR"
+    assert "$(ls "$PARENT_DIR")" does_not_contain "test-repo-eng-7-2"
+    run git show-ref --verify refs/heads/me/eng-7-second
+    assert $state not_equal_to 0
+    cleanup_test_repo
+}
+
+@test 'Prints the conflict on stderr' {
+    create_test_repo
+    mkdir "$PARENT_DIR/test-repo-eng-7"
+
+    local stdout
+    stdout=$(gwt me/eng-7-first 2>/dev/null < /dev/null) || true
+
+    assert "$stdout" is_empty
+    cleanup_test_repo
+}
+
+@test 'Refuses a path held by a detached HEAD, even at the same commit' {
+    create_test_repo
+    git branch me/eng-7-first
+    git worktree add -q --detach "$PARENT_DIR/test-repo-eng-7" HEAD
+
+    gwt_here me/eng-7-first
+
+    assert $state equals 1
+    assert "$output" contains "is a worktree at detached HEAD $(git rev-parse --short HEAD), not 'me/eng-7-first'"
+    assert "$PWD" same_as "$REPO_DIR"
+    cleanup_test_repo
+}
+
+@test 'Refuses a plain directory and leaves its files alone' {
+    create_test_repo
+    mkdir "$PARENT_DIR/test-repo-eng-7"
+    echo "mine" > "$PARENT_DIR/test-repo-eng-7/notes.txt"
+
+    gwt_here me/eng-7-first
+
+    assert $state equals 1
+    assert "$output" contains "is not a worktree of this repository"
+    assert "$PWD" same_as "$REPO_DIR"
+    assert "$(ls -A "$PARENT_DIR/test-repo-eng-7")" same_as "notes.txt"
+    assert "$(<"$PARENT_DIR/test-repo-eng-7/notes.txt")" same_as "mine"
+    cleanup_test_repo
+}
+
+@test 'Refuses a separate clone at the target path' {
+    create_test_repo
+    git clone -q "$REPO_DIR" "$PARENT_DIR/test-repo-eng-7"
+
+    gwt_here me/eng-7-first
+
+    assert $state equals 1
+    assert "$output" contains "is not a worktree of this repository"
+    cleanup_test_repo
+}
+
+@test 'Refuses a plain directory that replaced a deleted worktree' {
+    create_test_repo
+    git worktree add -q -b me/eng-7-first "$PARENT_DIR/test-repo-eng-7" HEAD
+    rm -rf "$PARENT_DIR/test-repo-eng-7"
+    mkdir "$PARENT_DIR/test-repo-eng-7"
+
+    gwt_here me/eng-7-first
+
+    assert $state equals 1
+    assert "$output" contains "is not a worktree of this repository"
+    assert "$PWD" same_as "$REPO_DIR"
+    cleanup_test_repo
+}
+
+@test 'Creates the worktree at the free path after a yes' {
+    create_test_repo
+    git worktree add -q -b me/eng-7-first "$PARENT_DIR/test-repo-eng-7" HEAD
+
+    gwt_in_terminal y me/eng-7-second
+
+    assert $state equals 0
+    assert "$final_dir" same_as "${PARENT_DIR:A}/test-repo-eng-7-2"
+    assert "$(git -C "$PARENT_DIR/test-repo-eng-7-2" branch --show-current)" same_as "me/eng-7-second"
+    assert "$(git -C "$PARENT_DIR/test-repo-eng-7" branch --show-current)" same_as "me/eng-7-first"
+    assert "$(git config gwt.registry.test-repo-eng-7-2.baseBranch)" same_as "main"
+    run git config gwt.registry.test-repo-eng-7.baseBranch
+    assert $state equals 1
+    cleanup_test_repo
+}
+
+@test 'Creates nothing after a no' {
+    create_test_repo
+    git worktree add -q -b me/eng-7-first "$PARENT_DIR/test-repo-eng-7" HEAD
+
+    gwt_in_terminal n me/eng-7-second
+
+    assert $state equals 1
+    assert "$final_dir" same_as "$REPO_DIR"
+    assert "$(ls "$PARENT_DIR")" does_not_contain "test-repo-eng-7-2"
+    cleanup_test_repo
+}
+
+@test 'Skips a free-path number that exists on disk' {
+    create_test_repo
+    mkdir "$PARENT_DIR/test-repo-eng-7" "$PARENT_DIR/test-repo-eng-7-2"
+
+    gwt_here me/eng-7-first
+
+    assert "$output" contains "Free path: ${PARENT_DIR:A}/test-repo-eng-7-3"
+    cleanup_test_repo
+}
+
+@test 'Skips a free-path number that git still lists' {
+    create_test_repo
+    mkdir "$PARENT_DIR/test-repo-eng-7"
+    git worktree add -q -b deleted "$PARENT_DIR/test-repo-eng-7-2" HEAD
+    rm -rf "$PARENT_DIR/test-repo-eng-7-2"
+
+    gwt_here me/eng-7-first
+
+    assert "$output" contains "Free path: ${PARENT_DIR:A}/test-repo-eng-7-3"
+    cleanup_test_repo
+}
+
+@test 'Opens a branch at its alternative path while the normal path is occupied' {
+    create_test_repo
+    git worktree add -q -b me/eng-7-first "$PARENT_DIR/test-repo-eng-7" HEAD
+    git worktree add -q -b me/eng-7-second "$PARENT_DIR/test-repo-eng-7-2" HEAD
+
+    gwt_here me/eng-7-second
+
+    assert $state equals 0
+    assert "$output" contains "Changing to existing worktree"
+    assert "${PWD:A}" same_as "${PARENT_DIR:A}/test-repo-eng-7-2"
+    cleanup_test_repo
+}
+
+@test 'Opens a branch at its alternative path after the normal path is gone' {
+    create_test_repo
+    git worktree add -q -b me/eng-7-second "$PARENT_DIR/test-repo-eng-7-2" HEAD
+
+    gwt_here me/eng-7-second
+
+    assert $state equals 0
+    assert "${PWD:A}" same_as "${PARENT_DIR:A}/test-repo-eng-7-2"
+    cleanup_test_repo
+}
+
+@test 'Does not open a worktree whose branch only starts with the requested name' {
+    create_test_repo
+    git worktree add -q -b team/x/y "$PARENT_DIR/test-repo-x" HEAD
+
+    gwt_here team/x
+
+    assert $state equals 1
+    assert "$output" contains "is a worktree for branch 'team/x/y', not 'team/x'"
+    assert "$PWD" same_as "$REPO_DIR"
+    cleanup_test_repo
+}
+
+@test 'Does not ask without a terminal when GWT_UI_BACKEND is set' {
+    create_test_repo
+    mkdir "$PARENT_DIR/test-repo-eng-7"
+    _gwt_ui_confirm() { echo "asked"; }
+
+    GWT_UI_BACKEND=fzf gwt_here me/eng-7-first
+
+    assert $state equals 1
+    assert "$output" does_not_contain "asked"
+    cleanup_test_repo
+}
+
+@test 'gum confirm defaults to no, like the plain prompt' {
+    gum() { print -r -- "$@"; }
+
+    GWT_UI_BACKEND=gum run _gwt_ui_confirm "Sure?"
+
+    assert "$output" contains "--default=false"
+}
+
+@test 'Names the branch when another branch is being rebased at the target path' {
+    create_test_repo
+    git worktree add -q -b me/eng-7-first "$PARENT_DIR/test-repo-eng-7" HEAD
+    git -C "$PARENT_DIR/test-repo-eng-7" commit -q --allow-empty -m "Second"
+    GIT_SEQUENCE_EDITOR="echo break >" git -C "$PARENT_DIR/test-repo-eng-7" rebase -q -i HEAD~1 > /dev/null 2>&1
+
+    gwt_here me/eng-7-second
+
+    assert $state equals 1
+    assert "$output" contains "is a worktree for branch 'me/eng-7-first'"
+    cleanup_test_repo
+}
+
+@test 'Opens a worktree that is rebasing the requested branch' {
+    create_test_repo
+    git worktree add -q -b me/eng-7-first "$PARENT_DIR/test-repo-eng-7" HEAD
+    git -C "$PARENT_DIR/test-repo-eng-7" commit -q --allow-empty -m "Second"
+    GIT_SEQUENCE_EDITOR="echo break >" git -C "$PARENT_DIR/test-repo-eng-7" rebase -q -i HEAD~1 > /dev/null 2>&1
+    assert "$(git -C "$PARENT_DIR/test-repo-eng-7" branch --show-current)" is_empty
+
+    gwt_here me/eng-7-first
+
+    assert $state equals 0
+    assert "${PWD:A}" same_as "${PARENT_DIR:A}/test-repo-eng-7"
+    cleanup_test_repo
+}
+
+@test 'Opens a worktree that is bisecting the requested branch' {
+    create_test_repo
+    local worktree="$PARENT_DIR/test-repo-eng-7"
+    git worktree add -q -b me/eng-7-first "$worktree" HEAD
+    local n
+    for n in 1 2 3 4; do git -C "$worktree" commit -q --allow-empty -m "Commit $n"; done
+    git -C "$worktree" bisect start HEAD HEAD~4 > /dev/null 2>&1
+    assert "$(git -C "$worktree" branch --show-current)" is_empty
+
+    gwt_here me/eng-7-first
+
+    assert $state equals 0
+    assert "${PWD:A}" same_as "${PARENT_DIR:A}/test-repo-eng-7"
+    cleanup_test_repo
+}
+
+@test 'Opens the same worktree when a tag is requested twice' {
+    create_test_repo
+    git tag v1
+    gwt_here v1
+    assert $state equals 0
+    cd "$REPO_DIR"
+
+    gwt_here v1
+
+    assert $state equals 0
+    assert "$output" contains "Changing to existing worktree"
+    assert "${PWD:A}" same_as "${PARENT_DIR:A}/test-repo-v1"
+    cleanup_test_repo
+}
+
+# =============================================================================
 # Copy Config Dirs Flag Tests
 # =============================================================================
 
