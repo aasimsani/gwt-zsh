@@ -10,6 +10,7 @@
 #   --copy-config-dirs <dir>  Copy directory from repo root to worktree (repeatable)
 #   --list                    List worktrees for this repo
 #   --list-copy-dirs          List configured directories to copy
+#   -o, --open                Open the worktree in an editor
 #   --prune                   Interactive worktree pruning
 #   --setup-skill             Install Claude Code skill globally
 #   --update                  Update gwt to the latest version
@@ -21,6 +22,7 @@
 #   GWT_ALIAS                 Alias for gwt command (default: "wt", set "" to disable)
 #   GWT_NO_FZF                Set to 1 to disable fzf menus
 #   GWT_POST_CREATE_CMD       Command to run after worktree creation
+#   GWT_EDITOR                Editor for --open (default: $EDITOR, then cursor, code, nvim or vim)
 #
 # Config Files (local overrides global, env vars override both):
 #   Global: ~/.config/gwt/config
@@ -30,6 +32,7 @@
 #   gwt aasim/eng-1045-allow-changing-user-types  -> ../repo-eng-1045
 #   gwt feature/add-new-dashboard-components      -> ../repo-add-new-dashboard
 #   gwt --copy-config-dirs serena feature/branch  -> copies ./serena to worktree
+#   gwt --open feature/branch                     -> opens the worktree in an editor
 #   gwt --config                                  -> interactive config menu
 
 GWT_VERSION="1.8.2"
@@ -1650,6 +1653,49 @@ _gwt_run_post_create_hook() {
     fi
 }
 
+# Open a worktree in the user's editor and return the editor's exit code
+# Order: GWT_EDITOR (env > local > global), $EDITOR, then the first installed of
+# cursor, code, nvim, vim
+_gwt_open() {
+    local worktree_path="$1"
+    local repo_root="$2"
+    local setting="GWT_EDITOR"
+    local name
+
+    # Read the config from repo_root because a new worktree lacks an untracked .gwt/config
+    local editor=$(cd -q "$repo_root" && _gwt_config_resolve "GWT_EDITOR" "")
+    if [[ -z "${editor//[[:space:]]/}" ]]; then
+        setting="EDITOR"
+        editor="$EDITOR"
+    fi
+    if [[ -z "${editor//[[:space:]]/}" ]]; then
+        setting=""
+        editor=""
+        for name in cursor code nvim vim; do
+            if (( $+functions[$name] )) || whence -p "$name" >/dev/null; then
+                editor="$name"
+                break
+            fi
+        done
+    fi
+
+    if [[ -z "$editor" ]]; then
+        echo "Warning: No editor found. Set GWT_EDITOR or EDITOR, or install cursor, code, nvim or vim." >&2
+        return 1
+    fi
+
+    # Split into words and strip quotes without eval, so shell characters never run
+    local -a editor_cmd=("${(@Q)${(z)editor}}")
+    name="${editor_cmd[1]}"
+    if (( ! $+functions[$name] )) && ! whence -p -- "$name" >/dev/null; then
+        print -r -- "Warning: Editor '$name' from $setting was not found." >&2
+        return 1
+    fi
+
+    print -r -- "Opening $worktree_path in $editor"
+    "${editor_cmd[@]}" "$worktree_path"
+}
+
 # Interactive worktree pruning
 _gwt_prune() {
     # Must be in a git repo
@@ -1834,6 +1880,7 @@ Worktree Management:
   --config                  Configure default directories to copy
   --copy-config-dirs <dir>  Copy directory to worktree (repeatable)
   --list-copy-dirs          List configured directories to copy
+  -o, --open                Open the new or existing worktree in an editor
 
 Other Options:
   --setup-skill, --setup-ai Install Claude Code skill globally (~/.claude/skills/)
@@ -1852,6 +1899,8 @@ Environment Variables:
   GWT_NO_FZF                Set to 1 to skip fzf even if installed
   GWT_NO_PAGER              Set to 1 to disable auto-pagination of long output
   GWT_POST_CREATE_CMD       Command to run after worktree creation (e.g. "npm install")
+  GWT_EDITOR                Editor for --open (default: $EDITOR, then the first of
+                            cursor, code, nvim, vim that is installed)
 
 Config Files (local overrides global, env vars override both):
   Global: ~/.config/gwt/config
@@ -1861,6 +1910,7 @@ Examples:
   gwt feature/new-feature        Create worktree from main branch
   gwt --stack feature/child      Stack worktree from current branch
   gwt --from develop feature/x   Create worktree from develop branch
+  gwt --open feature/x           Create or reuse worktree, then open it in an editor
   gwt ..                         Navigate back to parent worktree
   gwt --base                     Same as above (navigate to parent)
   gwt ...                        Navigate to main worktree (ultimate root)
@@ -2113,6 +2163,7 @@ LISTHELP
     local branch_name=""
     local stack_from_current=false
     local explicit_base=""
+    local open_editor=false
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -2133,6 +2184,10 @@ LISTHELP
                     echo "Error: --from requires a branch argument" >&2
                     return 1
                 fi
+                ;;
+            --open|-o)
+                open_editor=true
+                shift
                 ;;
             --copy-config-dirs)
                 if [[ -n "$2" && "$2" != --* ]]; then
@@ -2219,6 +2274,7 @@ LISTHELP
         echo "  --copy-config-dirs <dir>  Copy directory to worktree (repeatable)"
         echo "  --list                    List worktrees for this repo"
         echo "  --list-copy-dirs          List configured directories to copy"
+        echo "  -o, --open                Open the worktree in an editor"
         echo "  --prune                   Interactive worktree pruning"
         echo "  --repair                  Fix broken worktree config (core.bare leak)"
         echo "  --update                  Update gwt to the latest version"
@@ -2227,6 +2283,7 @@ LISTHELP
         echo "Environment Variables:"
         echo "  GWT_COPY_DIRS  Comma-separated list of directories to always copy"
         echo "  GWT_ALIAS      Alias for gwt command (default: \"wt\", set \"\" to disable)"
+        echo "  GWT_EDITOR     Editor for --open (default: \$EDITOR, then cursor, code, nvim or vim)"
         echo ""
         echo "Examples:"
         echo "  gwt aasim/eng-1045-allow-changing-user-types"
@@ -2263,6 +2320,10 @@ LISTHELP
         echo "Worktree already exists at $worktree_path"
         echo "Changing to existing worktree..."
         cd "$worktree_path"
+        if $open_editor; then
+            _gwt_open "$worktree_path" "$repo_root"
+            return $?
+        fi
         return 0
     fi
 
@@ -2346,6 +2407,10 @@ LISTHELP
         cd "$worktree_path"
         _gwt_run_post_create_hook "$repo_root"
         pwd
+        if $open_editor; then
+            _gwt_open "$worktree_path" "$repo_root"
+            return $?
+        fi
     else
         echo "Error: Failed to create worktree" >&2
         if [[ -n "$git_error" ]]; then
@@ -2432,6 +2497,7 @@ _gwt() {
         '(- :)'{--info,-i}'[show worktree stack relationships]' \
         '(--stack -s --from -f)'{--stack,-s}'[create worktree from current branch]' \
         '(--stack -s --from -f)'{--from,-f}'[create worktree from base branch]:base branch:->branches' \
+        '(--open -o)'{--open,-o}'[open the worktree in an editor]' \
         '*--copy-config-dirs[copy directory to new worktree]:directory:_directories' \
         '::branch or navigation:->positional' \
         && ret=0

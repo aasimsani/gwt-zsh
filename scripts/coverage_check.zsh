@@ -57,6 +57,7 @@ expected_functions=(
     "_gwt_copy_dirs"
     "_gwt_prune"
     "_gwt_update"
+    "_gwt_open"
     "gwt"
 )
 
@@ -71,6 +72,7 @@ func_test_patterns=(
     "_gwt_copy_dirs" "copy-config-dirs.*copies"
     "_gwt_prune" "gwt --prune"
     "_gwt_update" "gwt --update"
+    "_gwt_open" "_gwt_open"
     "gwt" "@test.*gwt"
 )
 
