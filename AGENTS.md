@@ -15,6 +15,7 @@ A Zsh plugin (`gwt.plugin.zsh`, ~1250 lines) that wraps `git worktree` with smar
 | `gwt <branch>` | | Create worktree from main branch, cd into it |
 | `gwt --stack <branch>` | `gwt -s` | Create worktree branched from current branch (tracks parent) |
 | `gwt --from <base> <branch>` | `gwt -f` | Create worktree from a specific base branch |
+| `gwt --open <branch>` | `gwt -o` | Create or reuse worktree, then open it in an editor (combines with `--stack` and `--from`) |
 | `gwt --base` | `gwt ..` | Navigate to parent worktree |
 | `gwt --root` | `gwt ...` | Navigate to main worktree (ultimate root) |
 | `gwt --info` | `gwt -i` | Show current worktree's stack relationships |
@@ -59,6 +60,7 @@ scripts/
 | `_gwt_config*` | Copy-directory management | `_gwt_config`, `_gwt_config_read`, `_gwt_config_write` |
 | `_gwt_prune*` | Worktree cleanup | `_gwt_prune`, `_gwt_prune_worktree`, `_gwt_prune_cascade` |
 | `_gwt_show_*` / `_gwt_list` | Display | `_gwt_show_info`, `_gwt_list` |
+| `_gwt_open` | Editor launch for `--open` | `_gwt_open` |
 | `_gwt_print` | Formatted output | Color/symbol helpers |
 
 ### Metadata Storage
@@ -110,6 +112,7 @@ export GWT_COPY_DIRS=".vscode,.env"        # Auto-copy directories
 export GWT_ALIAS="wt"                      # Command alias (default: "wt", "" to disable)
 export GWT_NO_FZF=1                        # Disable fzf menus
 export GWT_POST_CREATE_CMD="npm install"   # Run after worktree creation
+export GWT_EDITOR="code"                   # Editor for --open (default: $EDITOR, then cursor, code, nvim, vim)
 ```
 
 Config files (local overrides global, env vars override both):

@@ -14,6 +14,7 @@ Stop typing `git worktree add ../myrepo-feature ../myrepo-feature feature/branch
 - **Interactive Pruning** - Clean up old worktrees with fzf multi-select (dependency-aware)
 - **List Worktrees** - See all worktrees at a glance with hierarchy indicators
 - **Copy Config Dirs** - Automatically copy `.vscode/`, `.env`, etc. to new worktrees
+- **Editor Launch** - Open a new or existing worktree in your editor with `--open`
 - **Tab Completion** - Full zsh autocompletion for all commands, flags, branches, and worktree names
 - **fzf Integration** - Fuzzy-searchable menus (with fallback for non-fzf setups)
 
@@ -25,6 +26,9 @@ gwt feature/add-user-auth          # Creates ../myrepo-add-user-auth
 
 # Create stacked worktree from current branch
 gwt --stack feature/child-branch   # Branches from current, tracks parent
+
+# Create or reuse a worktree and open it in your editor
+gwt --open feature/add-user-auth   # or: gwt -o
 
 # Navigate back to parent worktree
 gwt --base                         # or: gwt ..
@@ -129,6 +133,7 @@ GWT_COPY_DIRS=.vscode,.env
 GWT_ALIAS=wt
 # GWT_NO_FZF=1
 # GWT_POST_CREATE_CMD=npm install
+# GWT_EDITOR=code
 ```
 
 **Environment variables** (override config files):
@@ -138,6 +143,7 @@ export GWT_COPY_DIRS=".vscode,.env" # Directories to copy to new worktrees
 export GWT_ALIAS="wt"               # Alias for gwt command (default: "wt", "" to disable)
 export GWT_NO_FZF=1                 # Disable fzf menus
 export GWT_POST_CREATE_CMD="npm install"  # Command to run after worktree creation
+export GWT_EDITOR="code"            # Editor for --open (default: $EDITOR, then auto-detect)
 ```
 
 > **Migration:** If you have `GWT_*` exports in `~/.zshrc`, gwt automatically migrates them to `~/.config/gwt/config` on first load. The old exports keep working but you'll see a deprecation notice until you remove them.
@@ -404,6 +410,26 @@ chmod +x .gwt/post-create.sh
 
 The `.gwt/post-create.sh` script takes precedence over `GWT_POST_CREATE_CMD`. If the hook fails, worktree creation still succeeds (a warning is printed).
 
+### Open in an Editor
+
+Add `--open` (or `-o`) before the branch name to open the worktree in your editor. It works for new and existing worktrees:
+
+```bash
+gwt --open feature/my-branch          # Create or reuse, then open
+gwt --open --stack feature/sub-task   # Stack, then open
+GWT_EDITOR=vim gwt -o feature/x       # Choose the editor for one run
+```
+
+gwt uses the first of these that has a value:
+
+1. `GWT_EDITOR`, from the environment or a config file
+2. `$EDITOR`
+3. The first of `cursor`, `code`, `nvim`, `vim` that is installed
+
+If gwt can't find the editor, it prints a warning and returns 1. The worktree is kept, and your shell still changes into it. Otherwise gwt returns the editor's exit code. The editor starts after the post-create hook finishes.
+
+The setting can include arguments, such as `code --wait`. gwt waits for the editor command to exit, so `EDITOR="code --wait"` holds the terminal until you close the window. Set `GWT_EDITOR=code` to avoid that.
+
 ### Tab Completion
 
 gwt includes full zsh tab completion out of the box. Just press `<TAB>` and it works:
@@ -450,6 +476,7 @@ gwt --help       # Show help
 | `gwt <branch>` | | Create worktree from main branch |
 | `gwt --stack <branch>` | `gwt -s <branch>` | Create worktree from current branch |
 | `gwt --from <base> <branch>` | `gwt -f <base> <branch>` | Create worktree from specified branch |
+| `gwt --open <branch>` | `gwt -o <branch>` | Create or reuse worktree, then open it in an editor |
 | `gwt --base` | `gwt ..` | Navigate to parent worktree |
 | `gwt --root` | `gwt ...` | Navigate to main worktree |
 | `gwt --info` | `gwt -i` | Show stack info |

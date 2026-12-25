@@ -17,6 +17,7 @@ $ARGUMENTS
 | `gwt <branch>` | | Create worktree from main branch, cd into it |
 | `gwt --stack <branch>` | `gwt -s` | Create worktree branched from current branch (tracks parent) |
 | `gwt --from <base> <branch>` | `gwt -f` | Create worktree from a specific base branch |
+| `gwt --open <branch>` | `gwt -o` | Create or reuse worktree, then open it in an editor (combines with `--stack` and `--from`) |
 | `gwt --base` | `gwt ..` | Navigate to parent worktree |
 | `gwt --root` | `gwt ...` | Navigate to main worktree (ultimate root) |
 | `gwt --info` | `gwt -i` | Show current worktree's stack relationships |
@@ -45,6 +46,7 @@ Worktrees are created as sibling directories:
 gwt feature/user-auth              # Create from main, cd into ../repo-user-auth
 gwt --stack feature/child          # Branch from current, track parent
 gwt --from develop feature/new     # Branch from specific base
+gwt --open feature/user-auth       # Create or reuse, then open in an editor
 ```
 
 ### Navigate worktree chain
@@ -83,6 +85,7 @@ export GWT_COPY_DIRS=".vscode,.env"  # Or set in .zshrc
 | `GWT_ALIAS` | `wt` | Command alias (`""` to disable) |
 | `GWT_NO_FZF` | (unset) | Set to `1` to disable fzf menus |
 | `GWT_POST_CREATE_CMD` | (empty) | Command to run after worktree creation |
+| `GWT_EDITOR` | `$EDITOR`, then the first installed of `cursor`, `code`, `nvim`, `vim` | Editor for `--open` |
 
 Config files: `~/.config/gwt/config` (global), `.gwt/config` (local per-repo).
 Local overrides global; env vars override both.
@@ -121,4 +124,5 @@ Two systems track worktree relationships:
 | `_gwt_navigate_*` | Navigation between worktrees |
 | `_gwt_config*` | Copy-directory management |
 | `_gwt_prune*` | Worktree cleanup with cascade support |
+| `_gwt_open` | Editor launch for `--open` |
 | `_gwt_print` | Formatted colored output |

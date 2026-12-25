@@ -17,6 +17,7 @@ gwt-zsh is a Zsh plugin that wraps `git worktree` with smart automatic naming, w
 - `gwt <branch>`: Create worktree from main branch, cd into it
 - `gwt --stack <branch>` / `gwt -s`: Create worktree branched from current branch (tracks parent)
 - `gwt --from <base> <branch>` / `gwt -f`: Create worktree from a specific base branch
+- `gwt --open <branch>` / `gwt -o`: Create or reuse worktree, then open it in an editor
 - `gwt --base` / `gwt ..`: Navigate to parent worktree
 - `gwt --root` / `gwt ...`: Navigate to main worktree
 - `gwt --info` / `gwt -i`: Show stack info for current worktree
@@ -48,6 +49,7 @@ Also works with: Antigen, Zplug, Zinit, Zgenom.
 - `GWT_ALIAS`: Command alias (default: "wt", set "" to disable)
 - `GWT_NO_FZF`: Set to 1 to disable fzf menus
 - `GWT_POST_CREATE_CMD`: Command to run after worktree creation
+- `GWT_EDITOR`: Editor for `--open` (default: `$EDITOR`, then the first installed of cursor, code, nvim, vim)
 
 Config files: `~/.config/gwt/config` (global), `.gwt/config` (local per-repo).
 Local overrides global; env vars override both.
