@@ -5,6 +5,9 @@
 # Get the repo root
 REPO_ROOT="${0:A:h:h:h}"
 
+# The user's global git config must not affect the tests (commit signing can fail, for example).
+export GIT_CONFIG_GLOBAL=/dev/null
+
 # Suppress migration warning during tests
 _GWT_MIGRATE_WARNED=1
 
@@ -59,6 +62,14 @@ create_test_repo() {
 
     # Re-source plugin in the new directory
     source "$REPO_ROOT/gwt.plugin.zsh"
+}
+
+# Helper to point gwt --update at a test repo with a local origin, never at the real checkout
+create_test_install() {
+    create_test_repo
+    git clone -q --bare "$REPO_DIR" "$TEST_DIR/origin.git"
+    git remote add origin "$TEST_DIR/origin.git"
+    GWT_INSTALL_DIR="$REPO_DIR"
 }
 
 # Helper to cleanup test repo

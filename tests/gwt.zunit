@@ -479,11 +479,13 @@
 }
 
 @test 'gwt --update runs update check' {
+    create_test_install
+
     run gwt --update
 
-    # Should either succeed (if installed via git) or fail gracefully
-    # Output should show it attempted to update
-    assert "$output" contains "gwt"
+    assert $state equals 0
+    assert "$output" contains "Already up to date"
+    cleanup_test_repo
 }
 
 # =============================================================================
@@ -902,11 +904,13 @@ echo "$@" >> '"$git_log"'
 }
 
 @test '_gwt_update shows already up to date when at HEAD' {
-    # Use the actual gwt installation which is a git repo
+    create_test_install
+
     run _gwt_update
 
-    # Should either show "up to date" or "Updating"
     assert $state equals 0
+    assert "$output" contains "Already up to date"
+    cleanup_test_repo
 }
 
 # =============================================================================
