@@ -1031,6 +1031,20 @@ echo "$@" >> '"$git_log"'
     cleanup_test_repo
 }
 
+@test 'gwt --prune matches the selected worktree without a UTF-8 locale' {
+    create_test_repo
+    local worktree_path="$PARENT_DIR/test-repo-eng-8106"
+    git worktree add -q -b test/eng-8106-no-utf8 "$worktree_path" HEAD
+
+    # Select worktree 1, then cancel at first confirmation
+    LC_ALL=C run gwt --prune <<< $'1\nn'
+
+    assert $state equals 0
+    assert "$output" contains "Cancelled"
+    assert "$output" contains "$worktree_path"
+    cleanup_test_repo
+}
+
 @test 'gwt --prune fallback selection with all' {
     create_test_repo
     local worktree_path="$PARENT_DIR/test-repo-eng-8101"
