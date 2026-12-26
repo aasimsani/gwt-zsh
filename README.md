@@ -481,6 +481,9 @@ zunit
 # Coverage check
 zsh scripts/coverage_check.zsh
 
+# Startup time benchmark (target: under 50 ms)
+zsh scripts/startup_benchmark.zsh
+
 # Enable pre-commit hook
 git config core.hooksPath .githooks
 ```
