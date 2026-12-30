@@ -1065,11 +1065,13 @@
 }
 
 @test 'gwt --update runs update check' {
+    create_test_install
+
     run gwt --update
 
-    # Should either succeed (if installed via git) or fail gracefully
-    # Output should show it attempted to update
-    assert "$output" contains "gwt"
+    assert $state equals 0
+    assert "$output" contains "Already up to date"
+    cleanup_test_repo
 }
 
 # =============================================================================
@@ -1488,11 +1490,13 @@ echo "$@" >> '"$git_log"'
 }
 
 @test '_gwt_update shows already up to date when at HEAD' {
-    # Use the actual gwt installation which is a git repo
+    create_test_install
+
     run _gwt_update
 
-    # Should either show "up to date" or "Updating"
     assert $state equals 0
+    assert "$output" contains "Already up to date"
+    cleanup_test_repo
 }
 
 # =============================================================================
@@ -1614,6 +1618,20 @@ echo "$@" >> '"$git_log"'
 
     assert $state equals 0
     assert "$output" contains "Cancelled"
+    cleanup_test_repo
+}
+
+@test 'gwt --prune matches the selected worktree without a UTF-8 locale' {
+    create_test_repo
+    local worktree_path="$PARENT_DIR/test-repo-eng-8106"
+    git worktree add -q -b test/eng-8106-no-utf8 "$worktree_path" HEAD
+
+    # Select worktree 1, then cancel at first confirmation
+    LC_ALL=C run gwt --prune <<< $'1\nn'
+
+    assert $state equals 0
+    assert "$output" contains "Cancelled"
+    assert "$output" contains "$worktree_path"
     cleanup_test_repo
 }
 
@@ -4273,7 +4291,7 @@ EOF
     git checkout -q -b remote-only-branch
     echo "remote content" > remote-file.txt
     git add remote-file.txt
-    git commit -q -m "remote commit"
+    git -c user.name="Test User" -c user.email="test@test.com" commit -q -m "remote commit"
 
     cd "$REPO_DIR"
     git remote add origin "$remote_dir"

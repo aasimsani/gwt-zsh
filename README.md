@@ -1,5 +1,7 @@
 # gwt-zsh
 
+[![Tests](https://github.com/aasimsani/gwt-zsh/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/aasimsani/gwt-zsh/actions/workflows/test.yml)
+
 **Stupidly simple git worktree management.**
 
 Stop typing `git worktree add ../myrepo-feature ../myrepo-feature feature/branch` every time. Just type `gwt feature/branch` and get on with your life.
