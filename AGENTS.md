@@ -49,6 +49,7 @@ tests/gwt.zunit     # Test suite (zunit framework)
 scripts/
   release.zsh       # Automated release script
   coverage_check.zsh # Coverage validation
+  startup_benchmark.zsh # Startup time benchmark (target: under 50 ms)
 .githooks/           # Pre-commit hook (runs tests)
 ```
 
