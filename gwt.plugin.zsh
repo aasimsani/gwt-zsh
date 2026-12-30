@@ -10,7 +10,7 @@
 #   --copy-config-dirs <dir>  Copy directory from repo root to worktree (repeatable)
 #   --list                    List worktrees for this repo
 #   --list-copy-dirs          List configured directories to copy
-#   --prune                   Interactive worktree pruning
+#   --prune [--delete-branch] Interactive worktree pruning (optionally delete the branches too)
 #   --setup-skill             Install Claude Code skill globally
 #   --update                  Update gwt to the latest version
 #   --version                 Show version information
@@ -255,7 +255,7 @@ _gwt_ui_confirm() {
     local backend=$(_gwt_ui_backend)
     case "$backend" in
         gum)
-            gum confirm "$msg"
+            gum confirm --default=false "$msg"
             ;;
         *)
             print -Pn "  %F{$GWT_COLOR_PRIMARY}❯%f $msg (y/N): " >&2
@@ -748,6 +748,73 @@ _gwt_migrate_config() {
 }
 
 # =============================================================================
+# Bare Repository Functions
+# =============================================================================
+
+# Print the bare directory that the current worktree or directory belongs to
+# Returns: 1 when the repo is not bare
+_gwt_bare_dir() {
+    local git_common_dir=$(git rev-parse --git-common-dir 2>/dev/null)
+    [[ -z "$git_common_dir" ]] && return 1
+    # Resolve symlinks, because "git worktree list" does
+    local bare_dir="${git_common_dir:A}"
+
+    # A normal repo with a leaked core.bare=true looks the same as a bare "project/.git"
+    [[ "${bare_dir:t}" == ".git" ]] && return 1
+
+    # Git reports a linked worktree as not bare, so read the shared files instead
+    local file
+    for file in config config.worktree; do
+        if [[ "$(git config --file "$bare_dir/$file" --type=bool core.bare 2>/dev/null)" == "true" ]]; then
+            echo "$bare_dir"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Print the directory that "gwt ..." goes to
+# Usage: _gwt_repo_root <git_common_dir>
+_gwt_repo_root() {
+    local bare_dir=$(_gwt_bare_dir)
+    if [[ -z "$bare_dir" ]]; then
+        echo "${1:h}"
+    elif [[ "$(cd -q "${bare_dir:h}" 2>/dev/null && _gwt_bare_dir)" == "$bare_dir" ]]; then
+        # A .git file in the parent directory points to the bare directory
+        echo "${bare_dir:h}"
+    else
+        echo "$bare_dir"
+    fi
+}
+
+# Print the worktree of a bare repo that has a branch checked out
+# Usage: _gwt_branch_worktree <branch> <bare_dir>
+# Returns: 1 when there is none
+_gwt_branch_worktree() {
+    local line wt_path=""
+    while IFS= read -r line; do
+        if [[ "$line" == worktree\ * ]]; then
+            wt_path="${line#worktree }"
+        elif [[ "$line" == "branch refs/heads/$1" && "$wt_path" != "$2" && -d "$wt_path" ]]; then
+            echo "$wt_path"
+            return 0
+        fi
+    done < <(git worktree list --porcelain)
+    return 1
+}
+
+# Move core.bare=true from the shared config to the bare directory's own config.worktree
+# Worktrees that read the shared value stop working once extensions.worktreeConfig is on
+# Usage: _gwt_protect_bare <bare_dir>
+_gwt_protect_bare() {
+    git config --file "$1/config.worktree" core.bare true || return 1
+    git config --file "$1/config" extensions.worktreeConfig true || return 1
+    # This fails when an earlier call already moved the value
+    git config --file "$1/config" --unset-all core.bare 2>/dev/null
+    return 0
+}
+
+# =============================================================================
 # Worktree Metadata Functions (for base branch tracking)
 # =============================================================================
 
@@ -757,6 +824,11 @@ _gwt_migrate_config() {
 _gwt_metadata_set() {
     local base_branch="$1"
     local base_path="$2"
+
+    local bare_dir=$(_gwt_bare_dir)
+    if [[ -n "$bare_dir" ]]; then
+        _gwt_protect_bare "$bare_dir" || return 1
+    fi
 
     # Enable worktree-specific config
     git config extensions.worktreeConfig true 2>/dev/null
@@ -799,6 +871,16 @@ _gwt_health_check() {
     # Only check if extensions.worktreeConfig is enabled
     local wt_config=$(git config extensions.worktreeConfig 2>/dev/null)
     [[ "$wt_config" != "true" ]] && return 0
+
+    local bare_dir=$(_gwt_bare_dir)
+    if [[ -n "$bare_dir" ]]; then
+        # Healthy bare repos keep core.bare out of the shared config
+        if git config --file "$bare_dir/config" core.bare >/dev/null 2>&1; then
+            _gwt_protect_bare "$bare_dir" || return 1
+            print -P "%F{$GWT_COLOR_WARN}gwt:%f repaired bare repo config (moved core.bare=true to config.worktree)"
+        fi
+        return 0
+    fi
 
     # Determine the config.worktree path for current worktree
     local git_dir=$(git rev-parse --git-dir 2>/dev/null) || return 0
@@ -918,6 +1000,93 @@ _gwt_doctor() {
 # Worktree Registry Functions (for querying dependents)
 # =============================================================================
 
+# Print what the worktree at a path has checked out
+# Usage: _gwt_worktree_head <path>
+# Returns: refs/heads/<branch>, or the commit when HEAD is detached, or nothing
+#          when the path is not a worktree of this repository
+_gwt_worktree_head() {
+    local target="$1"
+    # Git keeps listing a deleted worktree, even after another directory takes its place
+    [[ -e "$target/.git" ]] || return 0
+
+    local line head="" matched=false
+    while IFS= read -r line; do
+        case "$line" in
+            worktree\ *)
+                # -ef also matches when the paths differ only by case or a symlink
+                [[ "${line#worktree }" -ef "$target" ]] && matched=true || matched=false
+                ;;
+            HEAD\ *) $matched && head="${line#HEAD }" ;;
+            branch\ *) $matched && head="${line#branch }" ;;
+        esac
+    done < <(git worktree list --porcelain)
+
+    if [[ -n "$head" && "$head" != refs/* ]]; then
+        # Git reports a worktree as detached while it rebases or bisects a branch
+        local git_dir=$(git -C "$target" rev-parse --absolute-git-dir)
+        local file ref
+        for file in rebase-merge/head-name rebase-apply/head-name BISECT_START; do
+            [[ -f "$git_dir/$file" ]] || continue
+            ref="refs/heads/${$(<"$git_dir/$file")#refs/heads/}"
+            git show-ref --verify --quiet "$ref" && head="$ref" && break
+        done
+    fi
+    print -r -- "$head"
+}
+
+# Find the worktree that already holds the requested branch, tag or commit
+# Usage: _gwt_find_worktree <name> <default_path>
+# Returns: the worktree's path, or nothing
+_gwt_find_worktree() {
+    local name="$1"
+    local default_path="$2"
+    local ref="refs/heads/$name"
+    local line wt_path
+
+    # for-each-ref also matches branches below <name>/, so compare the whole ref
+    while IFS= read -r line; do
+        wt_path="${line#"$ref" }"
+        if [[ "$wt_path" != "$line" && -e "$wt_path/.git" ]]; then
+            print -r -- "$wt_path"
+            return 0
+        fi
+    done < <(git for-each-ref --format='%(refname) %(worktreepath)' "$ref")
+
+    local head=$(_gwt_worktree_head "$default_path")
+    [[ -z "$head" ]] && return 0
+    if [[ "$head" == "$ref" ]]; then
+        print -r -- "$default_path"
+    elif ! git show-ref --verify --quiet "$ref" && \
+         [[ "$(git rev-parse --verify --quiet "$name^{commit}")" == "$head" ]]; then
+        print -r -- "$default_path"
+    fi
+}
+
+# Explain why a path cannot be used and offer the free path next to it
+# Usage: _gwt_offer_free_path <name> <occupied_path> <free_path>
+# Returns: 0 when the user accepts, 1 when they decline or there is no terminal
+_gwt_offer_free_path() {
+    local name="$1"
+    local occupied_path="$2"
+    local free_path="$3"
+    local head=$(_gwt_worktree_head "$occupied_path")
+    local occupant
+    case "$head" in
+        "") occupant="is not a worktree of this repository" ;;
+        refs/heads/*) occupant="is a worktree for branch '${head#refs/heads/}', not '$name'" ;;
+        *) occupant="is a worktree at detached HEAD $(git rev-parse --short "$head"), not '$name'" ;;
+    esac
+
+    # print -P can run a $(...) inside a branch name, so these lines use print -r
+    print -r -- "Error: $occupied_path already exists and $occupant" >&2
+    print -r -- "Free path: $free_path" >&2
+    if [[ ! -t 0 ]]; then
+        print -r -- "No interactive terminal, so nothing was created. Run this command in a terminal to use the free path." >&2
+        return 1
+    fi
+    _gwt_ui_confirm "Create the worktree at the free path?"
+}
+
 # Add a worktree to the central registry
 # Usage: _gwt_registry_add <worktree_name> <base_branch> <base_path>
 # Must be called from the main repo directory
@@ -1004,8 +1173,8 @@ _gwt_navigate_root() {
         return 0
     fi
 
-    # Get parent directory of .git (the main worktree path)
-    local main_worktree="${git_common_dir:h}"
+    # Get parent directory of .git (the main worktree path), or the bare repo
+    local main_worktree=$(_gwt_repo_root "$git_common_dir")
 
     # Verify the main worktree exists
     if [[ ! -d "$main_worktree" ]]; then
@@ -1036,7 +1205,7 @@ _gwt_show_info() {
     # Main worktree info (ultimate root)
     local git_common_dir=$(git rev-parse --git-common-dir 2>/dev/null)
     if [[ -n "$git_common_dir" && "$git_common_dir" != ".git" ]]; then
-        local main_worktree="${git_common_dir:h}"
+        local main_worktree=$(_gwt_repo_root "$git_common_dir")
         _gwt_ui_header "Main Worktree"
         print -P "  %F{$GWT_COLOR_DIM}(use %Bgwt ...%b or %Bgwt --root%b to navigate)%f"
         echo ""
@@ -1120,7 +1289,7 @@ _gwt_prune_worktree() {
 # Usage: _gwt_prune_cascade <branch_name>
 _gwt_prune_cascade() {
     local branch="$1"
-    local repo_root=$(git rev-parse --show-toplevel)
+    local repo_root=$(_gwt_bare_dir || git rev-parse --show-toplevel)
     local repo_parent=$(dirname "$repo_root")
 
     local dependents=$(_gwt_registry_get_dependents "$branch")
@@ -1650,36 +1819,79 @@ _gwt_run_post_create_hook() {
     fi
 }
 
+# Print a colored glyph, then <text> literally (print -P would run a $(...) inside it)
+# Usage: _gwt_prune_line <color> <glyph> <text>
+_gwt_prune_line() {
+    print -Pn "  %F{$1}$2%f "
+    print -r -- "${(V)3}"
+}
+
+# Count the commits on <head> that no <target> branch (or its origin/ copy) contains
+# Prints "unknown" when there is nothing to compare with
+# Usage: _gwt_prune_unmerged <head> <target>...
+_gwt_prune_unmerged() {
+    local head="$1" name ref count=""
+    shift
+    local -a refs=()
+    for name in "$@"; do
+        for ref in "refs/heads/$name" "refs/remotes/origin/$name"; do
+            git show-ref --verify --quiet "$ref" && refs+=("$ref")
+        done
+    done
+    [[ ${#refs[@]} -gt 0 ]] &&
+        count=$(git rev-list --count "$head" --not "${refs[@]}" -- 2>/dev/null)
+    echo "${count:-unknown}"
+}
+
 # Interactive worktree pruning
+# Usage: _gwt_prune [--delete-branch]
 _gwt_prune() {
+    local arg delete_branch=false
+    for arg in "$@"; do
+        if [[ "$arg" != "--delete-branch" ]]; then
+            _gwt_ui_log error "Unknown --prune option: $arg"
+            return 1
+        fi
+        delete_branch=true
+    done
+
     # Must be in a git repo
     if ! git rev-parse --git-dir > /dev/null 2>&1; then
         _gwt_ui_log error "Not in a git repository"
         return 1
     fi
 
-    local repo_root=$(git rev-parse --show-toplevel)
+    local repo_root=$(_gwt_bare_dir || git rev-parse --show-toplevel)
 
-    # Get list of worktrees (excluding main)
+    # Get list of worktrees (excluding the main one and the current one)
     local -a worktree_paths=()
     local -a worktree_display=()
-    local wt_line wt_path wt_branch
+    local -A wt_locked=() wt_heads=() wt_branches=()
+    local wt_line wt_path main_path=""
 
     while IFS= read -r wt_line; do
-        if [[ "$wt_line" == worktree* ]]; then
-            wt_path="${wt_line#worktree }"
-            # Skip the main worktree
-            if [[ "$wt_path" != "$repo_root" ]]; then
-                worktree_paths+=("$wt_path")
-                if [[ -d "$wt_path" ]]; then
-                    wt_branch=$(cd "$wt_path" 2>/dev/null && git branch --show-current 2>/dev/null || echo "detached")
-                    worktree_display+=("● $wt_path ($wt_branch)")
-                else
-                    worktree_display+=("○ $wt_path (missing)")
+        case "$wt_line" in
+            worktree\ *)
+                wt_path="${wt_line#worktree }"
+                # Git always lists the main worktree first
+                [[ -z "$main_path" ]] && main_path="$wt_path"
+                if [[ "$wt_path" != "$main_path" && "$wt_path" != "$repo_root" ]]; then
+                    worktree_paths+=("$wt_path")
                 fi
-            fi
-        fi
+                ;;
+            HEAD\ *) wt_heads[$wt_path]="${wt_line#HEAD }" ;;
+            branch\ *) wt_branches[$wt_path]="${wt_line#branch refs/heads/}" ;;
+            locked*) wt_locked[$wt_path]=1 ;;
+        esac
     done < <(git worktree list --porcelain)
+
+    for wt_path in "${worktree_paths[@]}"; do
+        if [[ -d "$wt_path" ]]; then
+            worktree_display+=("● $wt_path (${wt_branches[$wt_path]:-detached})")
+        else
+            worktree_display+=("○ $wt_path (missing)")
+        fi
+    done
 
     if [[ ${#worktree_paths[@]} -eq 0 ]]; then
         echo ""
@@ -1706,7 +1918,8 @@ _gwt_prune() {
     local line extracted_path candidate
     while IFS= read -r line; do
         [[ -z "$line" ]] && continue
-        extracted_path="${line#[●○] }"
+        # A [●○] pattern never matches without a UTF-8 locale, so this strips up to the first space.
+        extracted_path="${line#* }"
         extracted_path="${extracted_path%% \(*}"
         local matched=false
         for candidate in "${worktree_paths[@]}"; do
@@ -1719,36 +1932,77 @@ _gwt_prune() {
             to_prune+=("$extracted_path")
         fi
     done <<< "$selected"
+    to_prune=("${(@u)to_prune}")
 
     if [[ ${#to_prune[@]} -eq 0 ]]; then
         _gwt_ui_log info "Nothing selected"
         return 0
     fi
 
-    # Check for uncommitted changes in any selected worktree
-    local prune_path
-    local -a has_changes=()
-    for prune_path in "${to_prune[@]}"; do
-        if [[ -d "$prune_path" ]]; then
-            cd "$prune_path" 2>/dev/null
-            if [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then
-                has_changes+=("$prune_path")
-            fi
-            cd "$repo_root"
-        fi
-    done
-
     # Show summary of what will be deleted
+    local prune_path head branch base git_status unmerged
+    local main_branch="${$(_gwt_get_main_branch)#origin/}"
+    local -a has_changes=() changed_files=()
+    local -aU targets doomed=() unmerged_branches=()
+    if $delete_branch; then
+        for prune_path in "${to_prune[@]}"; do
+            branch="${wt_branches[$prune_path]}"
+            [[ -n "$branch" && "$branch" != "$main_branch" ]] && doomed+=("$branch")
+        done
+    fi
     echo ""
     _gwt_ui_header "━━━ Summary ━━━"
     print -P "%F{$GWT_COLOR_DANGER}The following will be permanently deleted:%f"
     echo ""
     for prune_path in "${to_prune[@]}"; do
+        head="${wt_heads[$prune_path]}"
+        branch="${wt_branches[$prune_path]}"
+
         if [[ -d "$prune_path" ]]; then
-            local wt_branch=$(cd "$prune_path" 2>/dev/null && git branch --show-current 2>/dev/null || echo "detached")
-            print -P "  %F{$GWT_COLOR_SUCCESS}●%f $prune_path %F{$GWT_COLOR_DIM}($wt_branch)%f"
+            _gwt_prune_line "$GWT_COLOR_SUCCESS" "●" "$prune_path (${branch:-detached})"
+            # Without a .git entry, git would report on a parent repository instead
+            if [[ -e "$prune_path/.git" ]] &&
+                git_status=$(git -C "$prune_path" status --porcelain -uall 2>/dev/null); then
+                changed_files=(${(f)git_status})
+                [[ ${#changed_files[@]} -gt 0 ]] && has_changes+=("$prune_path")
+                print -r -- "      Changed files: ${#changed_files[@]}"
+            else
+                print -r -- "      Changed files: unknown"
+            fi
         else
-            print -P "  %F{$GWT_COLOR_DANGER}○%f $prune_path %F{$GWT_COLOR_DIM}(missing)%f"
+            _gwt_prune_line "$GWT_COLOR_DANGER" "○" "$prune_path (${branch:-detached}, missing)"
+        fi
+        print -r -- "      Last commit:   ${(V)$(git log -1 --format='%h %s (%cr)' "$head" -- 2>/dev/null):-unknown}"
+
+        if [[ -n "$branch" ]]; then
+            if [[ -e "$prune_path/.git" ]]; then
+                base=$(git -C "$prune_path" config --worktree gwt.baseBranch 2>/dev/null)
+            else
+                base=$(git config "gwt.registry.${prune_path:t}.baseBranch" 2>/dev/null)
+            fi
+            # A base that may be deleted in this run cannot keep the commits safe
+            targets=(${${base#origin/}:|doomed} $main_branch)
+            unmerged=$(_gwt_prune_unmerged "$head" "${targets[@]}")
+            [[ "$unmerged" == <1-> ]] && _gwt_prune_line "$GWT_COLOR_WARN" "    ⚠" \
+                "$unmerged commit(s) not merged into ${(j: or :)targets}"
+        else
+            unmerged=$(git rev-list --count "$head" --not --branches --tags --remotes -- 2>/dev/null) ||
+                unmerged="unknown"
+            [[ "$unmerged" == <1-> ]] && _gwt_prune_line "$GWT_COLOR_WARN" "    ⚠" \
+                "$unmerged commit(s) on no branch will be lost"
+        fi
+        [[ "$unmerged" == "unknown" ]] &&
+            _gwt_prune_line "$GWT_COLOR_WARN" "    ⚠" "Merge state unknown, so treat it as unmerged"
+
+        if ! $delete_branch || [[ -z "$branch" ]]; then
+            continue
+        elif [[ "$branch" == "$main_branch" ]]; then
+            print -r -- "      Branch: kept (main branch)"
+        elif [[ "$unmerged" == 0 ]]; then
+            print -r -- "      Branch: will be deleted"
+        else
+            print -r -- "      Branch: kept unless you type its name"
+            unmerged_branches+=("$branch")
         fi
     done
 
@@ -1757,18 +2011,29 @@ _gwt_prune() {
         echo ""
         print -P "%F{$GWT_COLOR_WARN}⚠ WARNING: Uncommitted changes in:%f"
         for prune_path in "${has_changes[@]}"; do
-            print -P "  %F{$GWT_COLOR_WARN}•%f $prune_path"
+            _gwt_prune_line "$GWT_COLOR_WARN" "•" "$prune_path"
         done
     fi
 
     # Double confirmation (preserves current safety behavior)
     echo ""
-    print -P "  Total: %B${#to_prune[@]}%b worktree(s) to delete"
+    local branch_note=""
+    $delete_branch || branch_note=" Branches are kept."
+    print -P "  Total: %B${#to_prune[@]}%b worktree(s) to delete.$branch_note"
     echo ""
     if ! _gwt_ui_confirm "Confirm deletion?"; then
         print -P "  %F{$GWT_COLOR_DIM}Cancelled%f"
         return 0
     fi
+
+    # Each unmerged branch needs its own name typed, or it stays
+    local typed
+    for branch in "${unmerged_branches[@]}"; do
+        echo ""
+        _gwt_prune_line "$GWT_COLOR_WARN" "⚠" "$branch is not merged"
+        typed=$(_gwt_ui_input "Type the branch name to delete it" "ENTER keeps it")
+        [[ "$typed" == "$branch" ]] || doomed=("${(@)doomed:#$branch}")
+    done
 
     local confirm2
     confirm2=$(_gwt_ui_input "Type DELETE to confirm" "DELETE")
@@ -1780,22 +2045,43 @@ _gwt_prune() {
     # Delete all selected worktrees
     echo ""
     _gwt_ui_header "Deleting..."
+    local err
+    local -i removed=0 failed=0
+    local -aU delete_branches=()
     for prune_path in "${to_prune[@]}"; do
-        cd "$repo_root"
-        git worktree remove --force "$prune_path" 2>/dev/null || git worktree remove "$prune_path" 2>/dev/null
-
-        # If directory still exists, remove it
-        if [[ -d "$prune_path" ]]; then
-            rm -rf "$prune_path"
+        # Git refuses a worktree that lost its .git file, so only that case falls back to rm
+        if err=$(git worktree remove --force "$prune_path" 2>&1) ||
+            { [[ ! -e "$prune_path/.git" && -z "${wt_locked[$prune_path]}" ]] &&
+                err=$(rm -rf "$prune_path" 2>&1) }; then
+            _gwt_prune_line "$GWT_COLOR_SUCCESS" "✓" "$prune_path"
+            removed+=1
+            branch="${wt_branches[$prune_path]}"
+            (( ${doomed[(Ie)$branch]} )) && delete_branches+=("$branch")
+        else
+            _gwt_prune_line "$GWT_COLOR_DANGER" "✕" "$prune_path: ${err%%$'\n'*}"
         fi
-        _gwt_ui_log success "$prune_path"
     done
 
     # Clean up stale worktree references
-    cd "$repo_root"
     git worktree prune
+
+    # Git refuses to delete a branch while a registered worktree uses it, so this runs last
+    for branch in "${delete_branches[@]}"; do
+        if err=$(git branch -D -- "$branch" 2>&1); then
+            _gwt_prune_line "$GWT_COLOR_SUCCESS" "✓" "$err"
+        else
+            _gwt_prune_line "$GWT_COLOR_DANGER" "✕" "${err%%$'\n'*}"
+            failed=1
+        fi
+    done
+
     echo ""
-    _gwt_ui_log success "Done! Removed ${#to_prune[@]} worktree(s)"
+    if (( removed < ${#to_prune[@]} )); then
+        _gwt_ui_log warn "Removed $removed of ${#to_prune[@]} worktree(s)"
+        return 1
+    fi
+    _gwt_ui_log success "Done! Removed $removed worktree(s)"
+    return $failed
 }
 
 # Remove conflicting alias (e.g. OMZ git plugin defines gwt='git worktree')
@@ -1830,7 +2116,8 @@ Stacking Options:
 Worktree Management:
   --list                    Interactive worktree picker (↑↓/Ctrl+J,K, ENTER to jump)
   --list --plain            Print flat hierarchical list (no picker)
-  --prune                   Interactive pruning (dependency-aware)
+  --prune                   Interactive pruning (previews changes and unmerged commits)
+  --prune --delete-branch   Also delete each branch (asks for the name of an unmerged one)
   --config                  Configure default directories to copy
   --copy-config-dirs <dir>  Copy directory to worktree (repeatable)
   --list-copy-dirs          List configured directories to copy
@@ -1867,7 +2154,8 @@ Examples:
   gwt --root                     Same as above (navigate to root)
   gwt --info                     Show current worktree's stack relationships
   gwt --list                     List all worktrees (shows hierarchy)
-  gwt --prune                    Remove old worktrees (warns about dependents)
+  gwt --prune                    Remove old worktrees (keeps their branches)
+  gwt --prune --delete-branch    Remove old worktrees and their branches
   gwt --config                   Configure all gwt settings interactively
 HELP
             return 0
@@ -1931,7 +2219,8 @@ LISTHELP
                 _gwt_ui_log error "Not in a git repository"
                 return 1
             fi
-            local repo_root=$(git rev-parse --show-toplevel)
+            local bare_dir=$(_gwt_bare_dir)
+            local repo_root=${bare_dir:-$(git rev-parse --show-toplevel)}
             local current_path=$(pwd)
             local found=false
             local wt_path wt_branch wt_base
@@ -2020,6 +2309,7 @@ LISTHELP
                 [[ -n "$wt_base" ]] && prefix="└─ "
                 # Indicate the main worktree
                 [[ "$wt_path" == "$repo_root" ]] && wt_label="${wt_branch} ★ main"
+                [[ "$wt_path" == "$bare_dir" ]] && wt_label="(bare)"
                 # Indicate the current worktree
                 [[ "$wt_path" == "$current_path" ]] && marker=" ← you are here"
 
@@ -2097,7 +2387,8 @@ LISTHELP
             return 0
             ;;
         --prune)
-            _gwt_prune
+            shift
+            _gwt_prune "$@"
             return $?
             ;;
     esac
@@ -2220,6 +2511,7 @@ LISTHELP
         echo "  --list                    List worktrees for this repo"
         echo "  --list-copy-dirs          List configured directories to copy"
         echo "  --prune                   Interactive worktree pruning"
+        echo "  --prune --delete-branch   Also delete the branches of pruned worktrees"
         echo "  --repair                  Fix broken worktree config (core.bare leak)"
         echo "  --update                  Update gwt to the latest version"
         echo "  --version                 Show version information"
@@ -2238,9 +2530,23 @@ LISTHELP
     fi
 
     # Get repo root and name
-    local repo_root=$(git rev-parse --show-toplevel)
-    local repo_name=$(basename "$repo_root")
-    local repo_parent=$(dirname "$repo_root")
+    local repo_root repo_name repo_parent
+    local bare_dir=$(_gwt_bare_dir)
+    if [[ -n "$bare_dir" ]]; then
+        # The bare directory has no files to copy and no hook script, so use the main branch's worktree
+        repo_root=$(git rev-parse --show-toplevel 2>/dev/null) ||
+            repo_root=$(_gwt_branch_worktree "$(_gwt_get_main_branch)" "$bare_dir") ||
+            repo_root="$bare_dir"
+        # project/.bare is named after the project
+        repo_name="${bare_dir:t}"
+        [[ "$repo_name" == .* ]] && repo_name="${bare_dir:h:t}"
+        repo_name="${repo_name%.git}"
+        repo_parent="${bare_dir:h}"
+    else
+        repo_root=$(git rev-parse --show-toplevel)
+        repo_name=$(basename "$repo_root")
+        repo_parent=$(dirname "$repo_root")
+    fi
 
     # Try to extract Linear ticket (eng-XXXX pattern, case-insensitive)
     local ticket=$(echo "$branch_name" | grep -oiE 'eng-[0-9]+' | head -1 | tr '[:upper:]' '[:lower:]')
@@ -2258,12 +2564,28 @@ LISTHELP
 
     local worktree_path="$repo_parent/$repo_name-$worktree_suffix"
 
-    # Check if worktree already exists
-    if [[ -d "$worktree_path" ]]; then
-        echo "Worktree already exists at $worktree_path"
+    # Check if a worktree for this branch already exists
+    local existing_path=$(_gwt_find_worktree "$branch_name" "$worktree_path")
+    if [[ -n "$existing_path" ]]; then
+        print -r -- "Worktree already exists at $existing_path"
         echo "Changing to existing worktree..."
-        cd "$worktree_path"
-        return 0
+        cd "$existing_path"
+        return
+    fi
+
+    # Something else is at the target path, so offer the next free one
+    if [[ -d "$worktree_path" ]]; then
+        local n=2
+        local -a registered=("${(@f)$(git worktree list --porcelain)}")
+        while [[ -e "$worktree_path-$n" || -L "$worktree_path-$n" ]] || \
+              (( ${registered[(Ie)worktree $worktree_path-$n]} )); do
+            (( n++ ))
+        done
+        _gwt_offer_free_path "$branch_name" "$worktree_path" "$worktree_path-$n" || return 1
+
+        # The registry finds worktrees by directory name, so both must change
+        worktree_suffix="$worktree_suffix-$n"
+        worktree_path="$worktree_path-$n"
     fi
 
     _gwt_ui_header "Creating worktree..."
@@ -2305,6 +2627,12 @@ LISTHELP
         fi
     fi
 
+    if [[ -n "$bare_dir" ]]; then
+        # In "gwt main", the main branch would be its own parent
+        [[ "$base_branch" == "$branch_name" ]] && base_branch=""
+        base_worktree_path=$(_gwt_branch_worktree "$base_branch" "$bare_dir") || base_worktree_path="$bare_dir"
+    fi
+
     # Try 1: Branch exists locally
     if git rev-parse --verify "$branch_name" >/dev/null 2>&1; then
         git_error=$(git worktree add "$worktree_path" "$branch_name" 2>&1) && worktree_created=true
@@ -2339,6 +2667,9 @@ LISTHELP
             # Add to central registry (from repo root)
             cd "$repo_root"
             _gwt_registry_add "$repo_name-$worktree_suffix" "$base_branch" "$base_worktree_path"
+        elif [[ -n "$bare_dir" ]]; then
+            # Git copies the current worktree's config, including its parent
+            (cd -q "$worktree_path" && _gwt_metadata_clear)
         fi
 
         echo ""
@@ -2426,7 +2757,7 @@ _gwt() {
         '(- :)--list-copy-dirs[list configured copy directories]' \
         '(- :)--config[open interactive settings menu]' \
         '(- :)--list[list worktrees for this repo]' \
-        '(- :)--prune[interactive worktree pruning]' \
+        '(- :)--prune[interactive worktree pruning]::option:(--delete-branch)' \
         '(- :)'{--base,-b}'[navigate to parent worktree]' \
         '(- :)'{--root,-r}'[navigate to main worktree]' \
         '(- :)'{--info,-i}'[show worktree stack relationships]' \

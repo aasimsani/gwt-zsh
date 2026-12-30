@@ -21,7 +21,8 @@ $ARGUMENTS
 | `gwt --root` | `gwt ...` | Navigate to main worktree (ultimate root) |
 | `gwt --info` | `gwt -i` | Show current worktree's stack relationships |
 | `gwt --list` | | List all worktrees with hierarchy indicators |
-| `gwt --prune` | | Interactive multi-select worktree cleanup |
+| `gwt --prune` | | Interactive multi-select worktree cleanup, warns about unmerged commits |
+| `gwt --prune --delete-branch` | | Also delete the branches (type the name to delete an unmerged one) |
 | `gwt --config` | | Configure directories to auto-copy to new worktrees |
 | `gwt --copy-config-dirs <dir>` | | Copy directory when creating worktree |
 | `gwt --list-copy-dirs` | | List configured copy directories |
@@ -36,7 +37,8 @@ Worktrees are created as sibling directories:
 
 - **Linear ticket branches** (`*/eng-XXXX-*`): extracts ticket number → `../repo-eng-1045`
 - **Regular branches**: first 3 words of branch name → `../repo-add-new-dashboard`
-- If the worktree already exists, gwt just cd's into it.
+- If a worktree already has the branch checked out, `gwt` just cd's into it.
+- If the path is taken by anything else, `gwt` names the conflict and offers the next free path (`../repo-eng-1045-2`). Without an interactive terminal it creates nothing and exits 1.
 
 ## Common Workflows
 
@@ -64,7 +66,8 @@ gwt ...                            # Back to main
 
 ### Clean up
 ```bash
-gwt --prune                        # Interactive multi-select deletion
+gwt --prune                        # Interactive multi-select deletion (keeps branches)
+gwt --prune --delete-branch        # Also delete the branches
 gwt --list                         # See all worktrees with hierarchy
 ```
 
