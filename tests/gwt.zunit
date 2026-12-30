@@ -611,6 +611,343 @@
 }
 
 # =============================================================================
+# Link Config Dirs Tests (--link-config-dirs / GWT_LINK_DIRS)
+# =============================================================================
+
+@test '--link-config-dirs links to the main worktree and edits are shared' {
+    create_test_repo
+    local main_path=$(pwd -P)
+    mkdir -p .vscode
+    echo "old" > .vscode/settings.json
+
+    run gwt --link-config-dirs .vscode test/eng-5100-link
+
+    assert $state equals 0
+    assert "$output" contains "Linked .vscode to worktree"
+    assert "$(readlink "$PARENT_DIR/test-repo-eng-5100/.vscode")" same_as "$main_path/.vscode"
+    echo "new" > "$PARENT_DIR/test-repo-eng-5100/.vscode/settings.json"
+    assert "$(cat "$REPO_DIR/.vscode/settings.json")" same_as "new"
+    cleanup_test_repo
+}
+
+@test '--link-config-dirs is repeatable and links a duplicate only once' {
+    create_test_repo
+    mkdir -p serena .vscode
+
+    run gwt --link-config-dirs serena --link-config-dirs .vscode --link-config-dirs .vscode/ test/eng-5101-link
+
+    assert $state equals 0
+    assert "$PARENT_DIR/test-repo-eng-5101/serena" is_link
+    assert "$PARENT_DIR/test-repo-eng-5101/.vscode" is_link
+    assert "$output" does_not_contain "Warning"
+    cleanup_test_repo
+}
+
+@test 'GWT_LINK_DIRS env var links every dir from the list' {
+    create_test_repo
+    mkdir -p serena .vscode
+
+    GWT_LINK_DIRS="serena,.vscode" run gwt test/eng-5102-link
+
+    assert $state equals 0
+    assert "$PARENT_DIR/test-repo-eng-5102/serena" is_link
+    assert "$PARENT_DIR/test-repo-eng-5102/.vscode" is_link
+    cleanup_test_repo
+}
+
+@test 'GWT_LINK_DIRS is read from the local config file' {
+    create_test_repo
+    mkdir -p serena .vscode .gwt
+    echo "GWT_LINK_DIRS=serena,.vscode" > .gwt/config
+
+    run gwt test/eng-5103-link
+
+    assert $state equals 0
+    assert "$PARENT_DIR/test-repo-eng-5103/serena" is_link
+    assert "$PARENT_DIR/test-repo-eng-5103/.vscode" is_link
+    cleanup_test_repo
+}
+
+@test 'No dirs are linked when link mode is not configured' {
+    create_test_repo
+    mkdir -p .vscode
+
+    run gwt test/eng-5104-link
+
+    assert $state equals 0
+    assert "$output" does_not_contain "Warning"
+    assert "$output" does_not_contain "Linked"
+    cleanup_test_repo
+}
+
+@test '--link-config-dirs without argument shows error' {
+    create_test_repo
+
+    run gwt --link-config-dirs
+
+    assert $state equals 1
+    assert "$output" contains "--link-config-dirs requires a directory argument"
+    cleanup_test_repo
+}
+
+@test 'Security: rejects unsafe paths in --link-config-dirs' {
+    create_test_repo
+    local bad
+
+    for bad in "../../../etc" "/etc" 'foo;bar'; do
+        run gwt --link-config-dirs "$bad" test/eng-5105-link
+        assert $state equals 1
+        assert "$output" contains "Invalid directory"
+    done
+
+    [[ ! -e "$PARENT_DIR/test-repo-eng-5105" ]]
+    assert $? equals 0
+    cleanup_test_repo
+}
+
+@test 'Security: GWT_LINK_DIRS with unsafe values is filtered' {
+    create_test_repo
+    mkdir -p serena
+
+    GWT_LINK_DIRS="../../../etc,serena,/etc" run gwt test/eng-5106-link
+
+    assert $state equals 0
+    assert "$PARENT_DIR/test-repo-eng-5106/serena" is_link
+    assert "$output" does_not_contain "etc"
+    cleanup_test_repo
+}
+
+@test 'Link mode warns about a missing source and creates no link' {
+    create_test_repo
+    local main_path=$(pwd -P)
+    mkdir -p serena
+
+    run gwt --link-config-dirs nonexistent --link-config-dirs serena test/eng-5107-link
+
+    assert $state equals 0
+    assert "$output" contains "Warning: Directory '$main_path/nonexistent' not found"
+    [[ ! -L "$PARENT_DIR/test-repo-eng-5107/nonexistent" ]]
+    assert $? equals 0
+    assert "$PARENT_DIR/test-repo-eng-5107/serena" is_link
+    cleanup_test_repo
+}
+
+@test 'Link mode never replaces a tracked dir' {
+    create_test_repo
+    mkdir -p serena
+    echo "tracked" > serena/config.yml
+    git add serena
+    git commit -q -m "Track serena"
+    echo "local edit" > serena/config.yml
+
+    run gwt --link-config-dirs serena test/eng-5108-link
+
+    assert $state equals 0
+    assert "$output" contains "Warning: 'serena' already exists"
+    [[ ! -L "$PARENT_DIR/test-repo-eng-5108/serena" ]]
+    assert $? equals 0
+    assert "$(ls -A "$PARENT_DIR/test-repo-eng-5108/serena")" same_as "config.yml"
+    assert "$(cat "$PARENT_DIR/test-repo-eng-5108/serena/config.yml")" same_as "tracked"
+    cleanup_test_repo
+}
+
+@test 'Link mode skips a tracked dir that is not checked out' {
+    create_test_repo
+    mkdir -p serena other
+    echo "tracked" > serena/config.yml
+    echo "other" > other/file
+    git add serena other
+    git commit -q -m "Track serena"
+    git sparse-checkout set other
+    mkdir -p serena
+
+    run gwt --link-config-dirs serena test/eng-5109-link
+
+    assert $state equals 0
+    assert "$output" contains "Warning: 'serena' already exists"
+    [[ ! -e "$PARENT_DIR/test-repo-eng-5109/serena" ]]
+    assert $? equals 0
+    cleanup_test_repo
+}
+
+@test 'Link mode leaves an untracked destination and a dangling link alone' {
+    create_test_repo
+    mkdir -p serena .vscode
+    git worktree add -q -b test/eng-5110-link "$PARENT_DIR/linked" HEAD
+    mkdir "$PARENT_DIR/linked/serena"
+    echo "mine" > "$PARENT_DIR/linked/serena/config.yml"
+    ln -s /nonexistent/target "$PARENT_DIR/linked/.vscode"
+
+    run _gwt_link_dirs "$PARENT_DIR/linked" serena .vscode
+
+    assert $state equals 0
+    assert "$output" contains "Warning: 'serena' already exists"
+    assert "$output" contains "Warning: '.vscode' already exists"
+    assert "$(ls -A "$PARENT_DIR/linked/serena")" same_as "config.yml"
+    assert "$(readlink "$PARENT_DIR/linked/.vscode")" same_as "/nonexistent/target"
+    cleanup_test_repo
+}
+
+@test 'Link wins when GWT_COPY_DIRS and GWT_LINK_DIRS list the same dir' {
+    create_test_repo
+    mkdir -p serena .vscode
+
+    GWT_COPY_DIRS="serena/,.vscode" GWT_LINK_DIRS="serena" run gwt test/eng-5111-both
+
+    assert "$PARENT_DIR/test-repo-eng-5111/serena" is_link
+    assert "$output" does_not_contain "Copied serena"
+    assert "$output" contains "Copied .vscode"
+    cleanup_test_repo
+}
+
+@test '--link-config-dirs beats GWT_COPY_DIRS' {
+    create_test_repo
+    mkdir -p serena
+
+    GWT_COPY_DIRS="serena" run gwt --link-config-dirs serena test/eng-5112-both
+
+    assert "$PARENT_DIR/test-repo-eng-5112/serena" is_link
+    assert "$output" does_not_contain "Copied"
+    cleanup_test_repo
+}
+
+@test '--copy-config-dirs beats GWT_LINK_DIRS' {
+    create_test_repo
+    mkdir -p serena other .vscode
+
+    GWT_LINK_DIRS="serena,.vscode" run gwt --copy-config-dirs serena --copy-config-dirs other test/eng-5113-both
+
+    [[ -d "$PARENT_DIR/test-repo-eng-5113/serena" && ! -L "$PARENT_DIR/test-repo-eng-5113/serena" ]]
+    assert $? equals 0
+    assert "$output" does_not_contain "Linked serena"
+    assert "$PARENT_DIR/test-repo-eng-5113/.vscode" is_link
+    cleanup_test_repo
+}
+
+@test 'Link wins when both flags name the same dir' {
+    create_test_repo
+    mkdir -p serena
+
+    run gwt --copy-config-dirs serena --link-config-dirs serena test/eng-5114-both
+
+    assert "$PARENT_DIR/test-repo-eng-5114/serena" is_link
+    assert "$output" does_not_contain "Copied"
+    cleanup_test_repo
+}
+
+@test 'git worktree remove deletes the link and keeps the source' {
+    create_test_repo
+    mkdir -p serena
+    echo "shared" > serena/config.yml
+    echo "serena" > .git/info/exclude
+    gwt --link-config-dirs serena test/eng-5115-remove >/dev/null 2>&1
+    assert "$PARENT_DIR/test-repo-eng-5115/serena" is_link
+    cd "$REPO_DIR"
+
+    run git worktree remove "$PARENT_DIR/test-repo-eng-5115"
+
+    assert $state equals 0
+    [[ ! -e "$PARENT_DIR/test-repo-eng-5115" ]]
+    assert $? equals 0
+    assert "$(cat "$REPO_DIR/serena/config.yml")" same_as "shared"
+    cleanup_test_repo
+}
+
+@test '_gwt_prune_worktree deletes the link and keeps the source' {
+    create_test_repo
+    mkdir -p serena
+    echo "shared" > serena/config.yml
+    gwt --link-config-dirs serena test/eng-5116-prune >/dev/null 2>&1
+    assert "$PARENT_DIR/test-repo-eng-5116/serena" is_link
+    cd "$REPO_DIR"
+
+    _gwt_prune_worktree "$PARENT_DIR/test-repo-eng-5116"
+
+    [[ ! -e "$PARENT_DIR/test-repo-eng-5116" ]]
+    assert $? equals 0
+    assert "$(cat "$REPO_DIR/serena/config.yml")" same_as "shared"
+    cleanup_test_repo
+}
+
+@test 'gwt --prune deletes the link and keeps the source' {
+    create_test_repo
+    mkdir -p serena
+    echo "shared" > serena/config.yml
+    gwt --link-config-dirs serena test/eng-5117-prune >/dev/null 2>&1
+    assert "$PARENT_DIR/test-repo-eng-5117/serena" is_link
+    cd "$REPO_DIR"
+
+    run gwt --prune <<< $'1\ny\nDELETE'
+
+    assert $state equals 0
+    [[ ! -e "$PARENT_DIR/test-repo-eng-5117" ]]
+    assert $? equals 0
+    assert "$(cat "$REPO_DIR/serena/config.yml")" same_as "shared"
+    cleanup_test_repo
+}
+
+@test 'gwt --stack links to the main worktree, not the parent worktree' {
+    create_test_repo
+    local main_path=$(pwd -P)
+    mkdir -p serena
+    echo "shared" > serena/config.yml
+    export GWT_LINK_DIRS="serena"
+    gwt test/eng-5118-parent >/dev/null 2>&1
+    gwt --stack test/eng-5119-child >/dev/null 2>&1
+    local child="$PARENT_DIR/test-repo-eng-5118-eng-5119"
+
+    assert "$(readlink "$child/serena")" same_as "$main_path/serena"
+    cd "$REPO_DIR"
+    git worktree remove --force "$PARENT_DIR/test-repo-eng-5118"
+    assert "$(cat "$child/serena/config.yml")" same_as "shared"
+    unset GWT_LINK_DIRS
+    cleanup_test_repo
+}
+
+@test 'Link mode keeps the path of a nested dir' {
+    create_test_repo
+    local main_path=$(pwd -P)
+    mkdir -p config/ide
+
+    run gwt --link-config-dirs config/ide test/eng-5120-nested
+
+    assert $state equals 0
+    assert "$(readlink "$PARENT_DIR/test-repo-eng-5120/config/ide")" same_as "$main_path/config/ide"
+    cleanup_test_repo
+}
+
+@test 'Link mode notes when an ignore entry only matches directories' {
+    create_test_repo
+    mkdir -p .vscode
+    echo ".vscode/" > .git/info/exclude
+
+    run gwt --link-config-dirs .vscode test/eng-5121-ignore
+
+    assert "$output" contains "Note: git does not ignore the link '.vscode'"
+    cleanup_test_repo
+}
+
+@test 'Link mode prints no note when git ignores the link' {
+    create_test_repo
+    mkdir -p .vscode
+    echo ".vscode" > .git/info/exclude
+
+    run gwt --link-config-dirs .vscode test/eng-5122-ignore
+
+    assert "$PARENT_DIR/test-repo-eng-5122/.vscode" is_link
+    assert "$output" does_not_contain "Note:"
+    cleanup_test_repo
+}
+
+@test 'gwt --help mentions link mode' {
+    run gwt --help
+
+    assert $state equals 0
+    assert "$output" contains "--link-config-dirs"
+    assert "$output" contains "GWT_LINK_DIRS"
+}
+
+# =============================================================================
 # Config Command Tests
 # =============================================================================
 
