@@ -1355,6 +1355,400 @@ echo "$@" >> '"$git_log"'
     cleanup_test_repo
 }
 
+@test 'gwt --prune from a linked worktree never offers the main repository' {
+    create_test_repo
+    git worktree add -q -b test/eng-8110-here "$PARENT_DIR/test-repo-eng-8110" HEAD
+    git worktree add -q -b test/eng-8111-other "$PARENT_DIR/test-repo-eng-8111" HEAD
+    cd "$PARENT_DIR/test-repo-eng-8110"
+
+    run gwt --prune <<< "q"
+
+    assert $state equals 0
+    assert "$output" contains "test-repo-eng-8111"
+    assert "$output" does_not_contain "/test-repo ("
+    assert "$output" does_not_contain "test-repo-eng-8110"
+    cleanup_test_repo
+}
+
+@test 'gwt --prune keeps a locked worktree and shows why' {
+    create_test_repo
+    local worktree_path="$PARENT_DIR/test-repo-eng-8112"
+    git worktree add -q -b test/eng-8112-locked "$worktree_path" HEAD
+    git worktree lock --reason "keep me" "$worktree_path"
+
+    run gwt --prune <<< $'1\ny\nDELETE'
+
+    assert $state equals 1
+    assert "$output" contains "keep me"
+    assert "$output" contains "Removed 0 of 1"
+    assert "$worktree_path/README.md" is_file
+    cleanup_test_repo
+}
+
+@test 'gwt --prune keeps a locked worktree that lost its .git file' {
+    create_test_repo
+    local worktree_path="$PARENT_DIR/test-repo-eng-8113"
+    git worktree add -q -b test/eng-8113-locked "$worktree_path" HEAD
+    git worktree lock "$worktree_path"
+    rm "$worktree_path/.git"
+
+    run gwt --prune <<< $'1\ny\nDELETE'
+
+    assert $state equals 1
+    assert "$worktree_path/README.md" is_file
+    cleanup_test_repo
+}
+
+@test 'gwt --prune removes a worktree that lost its .git file' {
+    create_test_repo
+    local worktree_path="$PARENT_DIR/test-repo-eng-8114"
+    git worktree add -q -b test/eng-8114-broken "$worktree_path" HEAD
+    rm "$worktree_path/.git"
+
+    run gwt --prune <<< $'1\ny\nDELETE'
+
+    assert $state equals 0
+    [[ ! -e "$worktree_path" ]]
+    assert $? equals 0
+    cleanup_test_repo
+}
+
+@test 'gwt --prune counts a worktree once when it is selected twice' {
+    create_test_repo
+    git worktree add -q -b test/eng-8115-twice "$PARENT_DIR/test-repo-eng-8115" HEAD
+
+    run gwt --prune <<< $'1 1\ny\nDELETE'
+
+    assert $state equals 0
+    assert "$output" contains "Removed 1 worktree(s)"
+    cleanup_test_repo
+}
+
+# =============================================================================
+# --prune Preview Tests
+# =============================================================================
+
+@test 'gwt --prune preview shows changed file count and last commit' {
+    create_test_repo
+    local worktree_path="$PARENT_DIR/test-repo-eng-8120"
+    git worktree add -q -b test/eng-8120-preview "$worktree_path" HEAD
+    mkdir "$worktree_path/new"
+    touch "$worktree_path/new/a" "$worktree_path/new/b" "$worktree_path/new/c"
+
+    run gwt --prune <<< $'1\nn'
+
+    assert "$output" contains "Changed files: 3"
+    assert "$output" contains "Last commit:   $(git rev-parse --short HEAD) Initial commit ("
+    cleanup_test_repo
+}
+
+@test 'gwt --prune preview counts a single changed file and a clean worktree' {
+    create_test_repo
+    git worktree add -q -b test/eng-8130-one "$PARENT_DIR/test-repo-eng-8130" HEAD
+    git worktree add -q -b test/eng-8131-clean "$PARENT_DIR/test-repo-eng-8131" HEAD
+    echo "changed" > "$PARENT_DIR/test-repo-eng-8130/README.md"
+
+    run gwt --prune <<< $'all\nn'
+
+    assert "$(grep -c 'Changed files: 1$' <<< "$output")" same_as "1"
+    assert "$(grep -c 'Changed files: 0$' <<< "$output")" same_as "1"
+    cleanup_test_repo
+}
+
+@test 'gwt --prune preview says unknown when the status cannot be read' {
+    create_test_repo
+    local worktree_path="$PARENT_DIR/test-repo-eng-8121"
+    git worktree add -q -b test/eng-8121-unknown "$worktree_path" HEAD
+    rm "$worktree_path/.git"
+
+    run gwt --prune <<< $'1\nn'
+
+    assert "$output" contains "Changed files: unknown"
+    cleanup_test_repo
+}
+
+@test 'gwt --prune preview prints a hostile commit subject literally' {
+    create_test_repo
+    git worktree add -q -b test/eng-8122-subject "$PARENT_DIR/test-repo-eng-8122" HEAD
+    git -C "$PARENT_DIR/test-repo-eng-8122" commit -q --allow-empty -m 'x $(echo INJECTED) %F{red}'
+    setopt promptsubst
+
+    run gwt --prune <<< $'1\nn'
+
+    unsetopt promptsubst
+    assert "$output" contains 'x $(echo INJECTED) %F{red}'
+    cleanup_test_repo
+}
+
+@test 'gwt --prune gives no unmerged warning for a merged branch' {
+    create_test_repo
+    git worktree add -q -b test/eng-8123-merged "$PARENT_DIR/test-repo-eng-8123" HEAD
+    git -C "$PARENT_DIR/test-repo-eng-8123" commit -q --allow-empty -m "work"
+    git merge -q --no-ff -m "merge" test/eng-8123-merged
+
+    run gwt --prune <<< $'1\nn'
+
+    assert "$output" contains "Last commit:"
+    assert "$output" does_not_contain "not merged"
+    cleanup_test_repo
+}
+
+@test 'gwt --prune warns about unmerged commits and keeps the branch' {
+    create_test_repo
+    git worktree add -q -b test/eng-8124-unmerged "$PARENT_DIR/test-repo-eng-8124" HEAD
+    git -C "$PARENT_DIR/test-repo-eng-8124" commit -q --allow-empty -m "one"
+    git -C "$PARENT_DIR/test-repo-eng-8124" commit -q --allow-empty -m "two"
+
+    run gwt --prune <<< $'1\ny\nDELETE'
+
+    assert $state equals 0
+    assert "$output" contains "2 commit(s) not merged into main"
+    assert "$output" contains "Branches are kept"
+    [[ ! -d "$PARENT_DIR/test-repo-eng-8124" ]]
+    assert $? equals 0
+    git show-ref --verify --quiet refs/heads/test/eng-8124-unmerged
+    assert $? equals 0
+    cleanup_test_repo
+}
+
+@test 'gwt --prune gives no unmerged warning when only origin/main has the merge' {
+    create_test_repo
+    git worktree add -q -b test/eng-8125-remote "$PARENT_DIR/test-repo-eng-8125" HEAD
+    git -C "$PARENT_DIR/test-repo-eng-8125" commit -q --allow-empty -m "work"
+    git update-ref refs/remotes/origin/main test/eng-8125-remote
+
+    run gwt --prune <<< $'1\nn'
+
+    assert "$output" contains "Last commit:"
+    assert "$output" does_not_contain "not merged"
+    cleanup_test_repo
+}
+
+@test 'gwt --prune compares a stacked branch with its base' {
+    create_test_repo
+    git checkout -q -b feature/prune-base
+    git commit -q --allow-empty -m "base work"
+    gwt --stack test/eng-8126-child >/dev/null 2>&1
+    git commit -q --allow-empty -m "child work"
+    cd "$REPO_DIR"
+
+    run gwt --prune <<< $'1\nn'
+
+    assert "$output" contains "1 commit(s) not merged into feature/prune-base or main"
+    cleanup_test_repo
+}
+
+@test 'gwt --prune gives no unmerged warning when a stacked branch reached main' {
+    create_test_repo
+    git checkout -q -b feature/prune-stale-base
+    gwt --stack test/eng-8127-child >/dev/null 2>&1
+    git commit -q --allow-empty -m "child work"
+    cd "$REPO_DIR"
+    git checkout -q main
+    git merge -q --no-ff -m "merge" test/eng-8127-child
+
+    run gwt --prune <<< $'1\nn'
+
+    assert "$output" contains "Last commit:"
+    assert "$output" does_not_contain "not merged"
+    cleanup_test_repo
+}
+
+@test 'gwt --prune warns that commits on a detached HEAD will be lost' {
+    create_test_repo
+    git worktree add -q --detach "$PARENT_DIR/test-repo-eng-8128" HEAD
+    git -C "$PARENT_DIR/test-repo-eng-8128" commit -q --allow-empty -m "orphan work"
+
+    run gwt --prune <<< $'1\nn'
+
+    assert "$output" contains "(detached)"
+    assert "$output" contains "1 commit(s) on no branch will be lost"
+    cleanup_test_repo
+}
+
+@test 'gwt --prune says the merge state is unknown without a base or main branch' {
+    create_test_repo
+    git branch -m main trunk
+    git worktree add -q -b test/eng-8129-nobase "$PARENT_DIR/test-repo-eng-8129" HEAD
+
+    run gwt --prune <<< $'1\nn'
+
+    assert "$output" contains "Merge state unknown"
+    cleanup_test_repo
+}
+
+# =============================================================================
+# --prune --delete-branch Tests
+# =============================================================================
+
+@test 'gwt --prune --delete-branch deletes a merged branch' {
+    create_test_repo
+    git worktree add -q -b test/eng-8140-merged "$PARENT_DIR/test-repo-eng-8140" HEAD
+
+    run gwt --prune --delete-branch <<< $'1\ny\nDELETE'
+
+    assert $state equals 0
+    assert "$output" contains "Branch: will be deleted"
+    assert "$output" does_not_contain "Branches are kept"
+    [[ ! -d "$PARENT_DIR/test-repo-eng-8140" ]]
+    assert $? equals 0
+    assert "$(git branch --list test/eng-8140-merged)" is_empty
+    cleanup_test_repo
+}
+
+@test 'gwt --prune --delete-branch keeps an unmerged branch on ENTER' {
+    create_test_repo
+    git worktree add -q -b test/eng-8141-keep "$PARENT_DIR/test-repo-eng-8141" HEAD
+    git -C "$PARENT_DIR/test-repo-eng-8141" commit -q --allow-empty -m "work"
+
+    run gwt --prune --delete-branch <<< $'1\ny\n\nDELETE'
+
+    assert $state equals 0
+    assert "$output" contains "Branch: kept unless you type its name"
+    [[ ! -d "$PARENT_DIR/test-repo-eng-8141" ]]
+    assert $? equals 0
+    git show-ref --verify --quiet refs/heads/test/eng-8141-keep
+    assert $? equals 0
+    cleanup_test_repo
+}
+
+@test 'gwt --prune --delete-branch deletes an unmerged branch when its name is typed' {
+    create_test_repo
+    git worktree add -q -b test/eng-8142-typed "$PARENT_DIR/test-repo-eng-8142" HEAD
+    git -C "$PARENT_DIR/test-repo-eng-8142" commit -q --allow-empty -m "work"
+    local hash=$(git rev-parse --short test/eng-8142-typed)
+
+    run gwt --prune --delete-branch <<< $'1\ny\ntest/eng-8142-typed\nDELETE'
+
+    assert $state equals 0
+    assert "$output" contains "Deleted branch test/eng-8142-typed (was $hash)"
+    assert "$(git branch --list test/eng-8142-typed)" is_empty
+    cleanup_test_repo
+}
+
+@test 'gwt --prune --delete-branch removes nothing without DELETE' {
+    create_test_repo
+    git worktree add -q -b test/eng-8143-wrong "$PARENT_DIR/test-repo-eng-8143" HEAD
+    git -C "$PARENT_DIR/test-repo-eng-8143" commit -q --allow-empty -m "work"
+
+    run gwt --prune --delete-branch <<< $'1\ny\ntest/eng-8143-wrong\nwrong'
+
+    assert $state equals 0
+    assert "$output" contains "Cancelled"
+    assert "$PARENT_DIR/test-repo-eng-8143" is_dir
+    git show-ref --verify --quiet refs/heads/test/eng-8143-wrong
+    assert $? equals 0
+    cleanup_test_repo
+}
+
+@test 'gwt --prune --delete-branch asks about a merged child when its base is selected too' {
+    create_test_repo
+    git worktree add -q -b feature/eng-8144-base "$PARENT_DIR/test-repo-eng-8144" HEAD
+    git -C "$PARENT_DIR/test-repo-eng-8144" commit -q --allow-empty -m "base work"
+    cd "$PARENT_DIR/test-repo-eng-8144"
+    gwt --stack test/eng-8145-child >/dev/null 2>&1
+    cd "$REPO_DIR"
+
+    run gwt --prune --delete-branch <<< $'all\ny\n\n\nDELETE'
+
+    assert $state equals 0
+    assert "$(grep -c 'Type the branch name' <<< "$output")" same_as "2"
+    git show-ref --verify --quiet refs/heads/feature/eng-8144-base
+    assert $? equals 0
+    git show-ref --verify --quiet refs/heads/test/eng-8145-child
+    assert $? equals 0
+    cleanup_test_repo
+}
+
+@test 'gwt --prune --delete-branch never deletes the main branch' {
+    create_test_repo
+    git checkout -q -b feature/elsewhere
+    git worktree add -q "$PARENT_DIR/test-repo-main" main
+
+    run gwt --prune --delete-branch <<< $'1\ny\nDELETE'
+
+    assert $state equals 0
+    assert "$output" contains "Branch: kept (main branch)"
+    git show-ref --verify --quiet refs/heads/main
+    assert $? equals 0
+    cleanup_test_repo
+}
+
+@test 'gwt --prune --delete-branch reads the base of a missing worktree from the registry' {
+    create_test_repo
+    git checkout -q -b feature/prune-registry-base
+    git commit -q --allow-empty -m "base work"
+    gwt --stack test/eng-8146-missing >/dev/null 2>&1
+    cd "$REPO_DIR"
+    rm -rf "$PARENT_DIR/test-repo-eng-8146"
+
+    run gwt --prune --delete-branch <<< $'1\ny\nDELETE'
+
+    assert $state equals 0
+    assert "$(git worktree list | grep -c eng-8146)" same_as "0"
+    assert "$(git branch --list test/eng-8146-missing)" is_empty
+    cleanup_test_repo
+}
+
+@test 'gwt --prune --delete-branch asks for the name when the merge state is unknown' {
+    create_test_repo
+    git branch -m main trunk
+    git worktree add -q -b test/eng-8147-unknown "$PARENT_DIR/test-repo-eng-8147" HEAD
+
+    run gwt --prune --delete-branch <<< $'1\ny\n\nDELETE'
+
+    assert $state equals 0
+    assert "$output" contains "Type the branch name"
+    git show-ref --verify --quiet refs/heads/test/eng-8147-unknown
+    assert $? equals 0
+    cleanup_test_repo
+}
+
+@test 'gwt --prune --delete-branch keeps the branch of a worktree it could not remove' {
+    create_test_repo
+    git worktree add -q -b test/eng-8148-locked "$PARENT_DIR/test-repo-eng-8148" HEAD
+    git worktree lock "$PARENT_DIR/test-repo-eng-8148"
+
+    run gwt --prune --delete-branch <<< $'1\ny\nDELETE'
+
+    assert $state equals 1
+    assert "$output" contains "Branch: will be deleted"
+    assert "$output" does_not_contain "cannot delete branch"
+    git show-ref --verify --quiet refs/heads/test/eng-8148-locked
+    assert $? equals 0
+    cleanup_test_repo
+}
+
+@test 'gwt --prune --delete-branch returns 1 when git refuses to delete a branch' {
+    create_test_repo
+    git worktree add -q -b test/eng-8149-shared "$PARENT_DIR/test-repo-eng-8149" HEAD
+    git worktree add -q --force "$PARENT_DIR/test-repo-eng-8150" test/eng-8149-shared
+
+    run gwt --prune --delete-branch <<< $'1\ny\nDELETE'
+
+    assert $state equals 1
+    git show-ref --verify --quiet refs/heads/test/eng-8149-shared
+    assert $? equals 0
+    cleanup_test_repo
+}
+
+@test 'gwt --prune rejects an unknown option' {
+    create_test_repo
+    git worktree add -q -b test/eng-8151-typo "$PARENT_DIR/test-repo-eng-8151" HEAD
+
+    run gwt --prune --delete-brnch <<< "q"
+
+    assert $state equals 1
+    assert "$output" contains "Unknown --prune option: --delete-brnch"
+    cleanup_test_repo
+}
+
+@test 'gwt --help mentions --prune --delete-branch' {
+    run gwt --help
+
+    assert "$output" contains "--delete-branch"
+}
+
 # =============================================================================
 # Cycle 6: gwt() Edge Case Tests
 # =============================================================================

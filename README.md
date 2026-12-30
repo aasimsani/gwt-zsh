@@ -11,7 +11,7 @@ Stop typing `git worktree add ../myrepo-feature ../myrepo-feature feature/branch
 - **Smart Worktree Creation** - Auto-names worktrees from branch names and cd's into them
 - **Worktree Stacking** - Create worktrees from current branch and navigate back to parent
 - **Root Navigation** - Jump to the main worktree from anywhere in the chain
-- **Interactive Pruning** - Clean up old worktrees with fzf multi-select (dependency-aware)
+- **Interactive Pruning** - Clean up old worktrees with fzf multi-select (warns about uncommitted and unmerged work)
 - **List Worktrees** - See all worktrees at a glance with hierarchy indicators
 - **Copy Config Dirs** - Automatically copy `.vscode/`, `.env`, etc. to new worktrees
 - **Tab Completion** - Full zsh autocompletion for all commands, flags, branches, and worktree names
@@ -40,6 +40,9 @@ gwt --info
 
 # Prune old worktrees interactively
 gwt --prune
+
+# Prune worktrees and delete their branches too
+gwt --prune --delete-branch
 
 # Configure directories to copy to new worktrees
 gwt --config
@@ -347,25 +350,29 @@ Dependents (worktrees based on this branch)
 ### Pruning Worktrees
 
 ```bash
-gwt --prune
+gwt --prune                    # Remove worktrees, keep their branches
+gwt --prune --delete-branch    # Remove worktrees and their branches
 ```
 
-Interactive multi-select to remove old worktrees. Shows uncommitted changes warnings and dependency counts before deletion.
+Interactive multi-select to remove old worktrees. Before you confirm, the summary shows what each worktree holds:
 
-**Features:**
-- Multi-select with fzf (or numbered menu fallback)
-- Shows uncommitted changes warning for each worktree
-- Displays dependency count (how many worktrees depend on this one)
-- Double confirmation for safety (yes/no + type "DELETE")
-- Cascade option to delete dependents automatically
-
-**Example workflow:**
-```bash
-gwt --prune
-# Select worktrees with space, confirm with enter
-# Review warnings about uncommitted changes
-# Confirm deletion
 ```
+  ● /code/myapp-login (feature/login)
+      Changed files: 3
+      Last commit:   abc1234 Add login form (2 days ago)
+      ⚠ 2 commit(s) not merged into feature/auth or main
+```
+
+- Prune asks twice: a yes/no question, and then you type `DELETE`.
+- Prune never offers the main worktree or the worktree you are in.
+- Prune keeps a locked worktree and shows git's reason. Run `git worktree unlock <path>` first if you want to remove it.
+- On a detached HEAD, prune warns about commits that no branch, tag or remote branch contains.
+
+**What counts as merged:** a commit is merged when the base branch, the main branch, or the `origin/` copy of either contains it. The base is the one gwt recorded for `--stack` or `--from`. Prune doesn't fetch, so run `git fetch` first if a pull request was just merged. Squash-merged and rebased branches show as unmerged, because their original commits are not in the main branch.
+
+**Deleting branches:** `--delete-branch` deletes merged branches after the normal confirmation. For each unmerged branch, prune asks you to type the branch name, and ENTER keeps the branch. The main branch is never deleted, and branches on a remote are never touched.
+
+**Restoring a branch:** prune prints `Deleted branch <name> (was <hash>).` for each deleted branch. `git branch <name> <hash>` brings it back until git garbage-collects the commits.
 
 ### Copy Config Directories
 
@@ -465,7 +472,8 @@ gwt --help       # Show help
 | `gwt --root` | `gwt ...` | Navigate to main worktree |
 | `gwt --info` | `gwt -i` | Show stack info |
 | `gwt --list` | | List all worktrees |
-| `gwt --prune` | | Interactive worktree cleanup |
+| `gwt --prune` | | Interactive worktree cleanup with a preview of unmerged work |
+| `gwt --prune --delete-branch` | | Also delete the branches (asks before deleting an unmerged one) |
 | `gwt --config` | | Configure all gwt settings |
 | `gwt --copy-config-dirs <dir>` | | Copy directory when creating worktree |
 | `gwt --list-copy-dirs` | | List configured directories |
