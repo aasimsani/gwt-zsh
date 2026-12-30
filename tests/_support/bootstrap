@@ -103,6 +103,39 @@ cleanup_test_repo() {
     _safe_rm_rf "$TEST_DIR"
 }
 
+# Helper to create stub editors in $TEST_DIR/stubs. Each one appends its name and
+# arguments to $TEST_DIR/editor.log as "name|arg|arg", then exits with $STUB_EXIT.
+create_stub_editors() {
+    unset GWT_EDITOR EDITOR
+    mkdir -p "$TEST_DIR/stubs"
+    local name
+    for name in "$@"; do
+        cat > "$TEST_DIR/stubs/$name" << STUBEOF
+#!/bin/sh
+{ printf '%s' "$name"; printf '|%s' "\$@"; echo; } >> "$TEST_DIR/editor.log"
+exit \${STUB_EXIT:-0}
+STUBEOF
+        chmod +x "$TEST_DIR/stubs/$name"
+    done
+}
+
+# Helper to print what the stub editors recorded on one line, or "none"
+editor_log() {
+    [[ -f "$TEST_DIR/editor.log" ]] || { echo "none"; return 0; }
+    local log="$(<"$TEST_DIR/editor.log")"
+    echo "${log//$'\n'/ }"
+}
+
+# Helper to link the tools gwt needs into $TEST_DIR/tools, so a test can use a
+# PATH that contains no real editor (/usr/bin has vim on macOS)
+link_tools() {
+    mkdir -p "$TEST_DIR/tools"
+    local tool
+    for tool in git basename dirname grep head tr sed sh cat mkdir rm; do
+        ln -s "$(whence -p $tool)" "$TEST_DIR/tools/$tool"
+    done
+}
+
 # Helper to run gwt in this shell without a terminal, so a test can check $PWD.
 # Sets $output and $state like zunit's run does.
 gwt_here() {

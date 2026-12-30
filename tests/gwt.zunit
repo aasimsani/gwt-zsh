@@ -4633,3 +4633,324 @@ EOF
     assert $? equals 0
     cleanup_test_repo
 }
+
+# =============================================================================
+# --open: Choosing the Editor (_gwt_open)
+# =============================================================================
+
+@test '_gwt_open prefers GWT_EDITOR over EDITOR' {
+    create_test_repo
+    create_stub_editors first-editor second-editor
+    export GWT_EDITOR=first-editor EDITOR=second-editor
+
+    PATH="$TEST_DIR/stubs:$PATH" run _gwt_open "$REPO_DIR" "$REPO_DIR"
+
+    assert $state equals 0
+    assert "$output" same_as "Opening $REPO_DIR in first-editor"
+    assert "$(editor_log)" same_as "first-editor|$REPO_DIR"
+    cleanup_test_repo
+}
+
+@test '_gwt_open prefers EDITOR over detection' {
+    create_test_repo
+    create_stub_editors my-editor cursor code nvim vim
+    export EDITOR=my-editor
+
+    PATH="$TEST_DIR/stubs:$PATH" run _gwt_open "$REPO_DIR" "$REPO_DIR"
+
+    assert $state equals 0
+    assert "$(editor_log)" same_as "my-editor|$REPO_DIR"
+    cleanup_test_repo
+}
+
+@test '_gwt_open prefers GWT_EDITOR from global config over EDITOR' {
+    create_test_repo
+    create_stub_editors config-editor env-editor
+    export EDITOR=env-editor
+    mkdir -p "$TEST_DIR/.config/gwt"
+    echo 'GWT_EDITOR=config-editor' > "$TEST_DIR/.config/gwt/config"
+
+    XDG_CONFIG_HOME="" PATH="$TEST_DIR/stubs:$PATH" run _gwt_open "$REPO_DIR" "$REPO_DIR"
+
+    assert $state equals 0
+    assert "$(editor_log)" same_as "config-editor|$REPO_DIR"
+    cleanup_test_repo
+}
+
+@test '_gwt_open detects cursor, code, nvim, vim in that order' {
+    create_test_repo
+    create_stub_editors cursor code nvim vim
+    local name
+
+    for name in cursor code nvim vim; do
+        PATH="$TEST_DIR/stubs" run _gwt_open "$REPO_DIR" "$REPO_DIR"
+        assert $state equals 0
+        assert "$(editor_log)" same_as "$name|$REPO_DIR"
+        rm "$TEST_DIR/stubs/$name" "$TEST_DIR/editor.log"
+    done
+    cleanup_test_repo
+}
+
+@test '_gwt_open treats empty and blank settings as unset' {
+    create_test_repo
+    create_stub_editors code
+    export GWT_EDITOR="" EDITOR="  "
+
+    PATH="$TEST_DIR/stubs" run _gwt_open "$REPO_DIR" "$REPO_DIR"
+
+    assert $state equals 0
+    assert "$(editor_log)" same_as "code|$REPO_DIR"
+    cleanup_test_repo
+}
+
+@test '_gwt_open passes editor arguments before the path' {
+    create_test_repo
+    create_stub_editors 'my editor'
+    export GWT_EDITOR="'$TEST_DIR/stubs/my editor' --wait"
+
+    run _gwt_open "$REPO_DIR" "$REPO_DIR"
+
+    assert $state equals 0
+    assert "$(editor_log)" same_as "my editor|--wait|$REPO_DIR"
+    cleanup_test_repo
+}
+
+@test 'Security: _gwt_open does not run shell characters in the setting' {
+    create_test_repo
+    create_stub_editors my-editor
+    export GWT_EDITOR="my-editor \$(touch $TEST_DIR/pwned) ; touch $TEST_DIR/pwned"
+
+    PATH="$TEST_DIR/stubs:$PATH" run _gwt_open "$REPO_DIR" "$REPO_DIR"
+
+    assert $state equals 0
+    assert "$(editor_log)" same_as "my-editor|\$(touch $TEST_DIR/pwned)|;|touch|$TEST_DIR/pwned|$REPO_DIR"
+    assert "$(ls "$TEST_DIR")" does_not_contain "pwned"
+    cleanup_test_repo
+}
+
+@test '_gwt_open accepts a shell function as the editor' {
+    create_test_repo
+    create_stub_editors
+    my-editor() { echo "function got $1"; }
+    export GWT_EDITOR=my-editor
+
+    run _gwt_open "$REPO_DIR" "$REPO_DIR"
+
+    assert $state equals 0
+    assert "$output" contains "function got $REPO_DIR"
+    cleanup_test_repo
+}
+
+@test '_gwt_open names EDITOR when its editor is missing' {
+    create_test_repo
+    create_stub_editors code
+    export EDITOR="nope --wait"
+
+    PATH="$TEST_DIR/stubs" run _gwt_open "$REPO_DIR" "$REPO_DIR"
+
+    assert $state equals 1
+    assert "$output" same_as "Warning: Editor 'nope' from EDITOR was not found."
+    assert "$(editor_log)" same_as "none"
+    cleanup_test_repo
+}
+
+# =============================================================================
+# --open: Running gwt
+# =============================================================================
+
+@test 'gwt --open creates the worktree and opens its absolute path' {
+    create_test_repo
+    create_stub_editors my-editor
+    export GWT_EDITOR=my-editor
+
+    PATH="$TEST_DIR/stubs:$PATH" run gwt --open test/eng-9001-open
+
+    assert $state equals 0
+    assert "$output" contains "Worktree created successfully"
+    assert "$(editor_log)" same_as "my-editor|${PARENT_DIR:A}/test-repo-eng-9001"
+    cleanup_test_repo
+}
+
+@test 'gwt -o is short for --open' {
+    create_test_repo
+    create_stub_editors my-editor
+    export GWT_EDITOR=my-editor
+
+    PATH="$TEST_DIR/stubs:$PATH" run gwt -o test/eng-9002-open
+
+    assert $state equals 0
+    assert "$(editor_log)" same_as "my-editor|${PARENT_DIR:A}/test-repo-eng-9002"
+    cleanup_test_repo
+}
+
+@test 'gwt --open works before and after --stack' {
+    create_test_repo
+    create_stub_editors my-editor
+    export GWT_EDITOR=my-editor
+    git switch -q -c feature/parent
+    git commit -q --allow-empty -m "Parent commit"
+    local parent_sha=$(git rev-parse HEAD)
+
+    PATH="$TEST_DIR/stubs:$PATH" run gwt --open --stack test/eng-9003-before
+    assert $state equals 0
+    PATH="$TEST_DIR/stubs:$PATH" run gwt --stack --open test/eng-9004-after
+    assert $state equals 0
+
+    assert "$(git rev-parse test/eng-9003-before)" same_as "$parent_sha"
+    assert "$(git rev-parse test/eng-9004-after)" same_as "$parent_sha"
+    assert "$(editor_log)" same_as "my-editor|${PARENT_DIR:A}/test-repo-eng-9003 my-editor|${PARENT_DIR:A}/test-repo-eng-9004"
+    cleanup_test_repo
+}
+
+@test 'gwt --open opens an existing worktree and changes into it' {
+    create_test_repo
+    create_stub_editors my-editor
+    export GWT_EDITOR=my-editor
+    gwt test/eng-9005-existing >/dev/null 2>&1
+    cd "$REPO_DIR"
+
+    PATH="$TEST_DIR/stubs:$PATH" gwt --open test/eng-9005-existing >/dev/null 2>&1
+
+    assert "${PWD:A}" same_as "${PARENT_DIR:A}/test-repo-eng-9005"
+    assert "$(editor_log)" same_as "my-editor|${PARENT_DIR:A}/test-repo-eng-9005"
+    cleanup_test_repo
+}
+
+@test 'gwt --open opens the worktree that has the branch, wherever it is' {
+    create_test_repo
+    create_stub_editors my-editor
+    export GWT_EDITOR=my-editor
+    local elsewhere="${TEST_DIR:A}/somewhere-else"
+    git worktree add -q -b feature/moved-away "$elsewhere" HEAD
+
+    PATH="$TEST_DIR/stubs:$PATH" gwt_here --open feature/moved-away
+
+    assert $state equals 0
+    assert "$PWD" same_as "$elsewhere"
+    assert "$(editor_log)" same_as "my-editor|$elsewhere"
+    cleanup_test_repo
+}
+
+@test 'gwt --open works in a bare repo' {
+    create_bare_repo
+    create_stub_editors my-editor
+    export GWT_EDITOR=my-editor
+
+    PATH="$TEST_DIR/stubs:$PATH" gwt_here --open feature/from-bare
+
+    assert $state equals 0
+    assert "$(editor_log)" same_as "my-editor|$PARENT_DIR/repo-from-bare"
+    cleanup_test_repo
+}
+
+@test 'gwt --open uses an untracked local config for a new worktree' {
+    create_test_repo
+    create_stub_editors local-editor env-editor
+    export EDITOR=env-editor
+    mkdir -p "$REPO_DIR/.gwt"
+    echo 'GWT_EDITOR=local-editor' > "$REPO_DIR/.gwt/config"
+
+    PATH="$TEST_DIR/stubs:$PATH" run gwt --open test/eng-9006-config
+
+    assert $state equals 0
+    assert "$(editor_log)" same_as "local-editor|${PARENT_DIR:A}/test-repo-eng-9006"
+    cleanup_test_repo
+}
+
+@test 'gwt --open runs the post-create hook before the editor' {
+    create_test_repo
+    create_stub_editors my-editor
+    export GWT_EDITOR=my-editor
+
+    GWT_POST_CREATE_CMD="echo hook >> $TEST_DIR/editor.log; cd /" PATH="$TEST_DIR/stubs:$PATH" run gwt --open test/eng-9007-hook
+
+    assert $state equals 0
+    assert "$(editor_log)" same_as "hook my-editor|${PARENT_DIR:A}/test-repo-eng-9007"
+    cleanup_test_repo
+}
+
+@test 'gwt --open keeps the worktree and warns when no editor is found' {
+    create_test_repo
+    create_stub_editors
+    link_tools
+
+    PATH="$TEST_DIR/tools" run gwt --open test/eng-9008-none
+
+    assert $state equals 1
+    assert "$output" contains "Warning: No editor found. Set GWT_EDITOR or EDITOR, or install cursor, code, nvim or vim."
+    assert "$PARENT_DIR/test-repo-eng-9008" is_dir
+    cleanup_test_repo
+}
+
+@test 'gwt --open names a missing GWT_EDITOR and opens nothing else' {
+    create_test_repo
+    create_stub_editors my-editor cursor code nvim vim
+    export GWT_EDITOR=nope EDITOR=my-editor
+    local exit_code=0
+
+    PATH="$TEST_DIR/stubs:$PATH" gwt --open test/eng-9009-missing > "$TEST_DIR/out" 2>&1 || exit_code=$?
+
+    assert $exit_code equals 1
+    assert "$(cat "$TEST_DIR/out")" contains "Warning: Editor 'nope' from GWT_EDITOR was not found."
+    assert "$(editor_log)" same_as "none"
+    assert "${PWD:A}" same_as "${PARENT_DIR:A}/test-repo-eng-9009"
+    cleanup_test_repo
+}
+
+@test 'gwt --open returns the exit code of the editor' {
+    create_test_repo
+    create_stub_editors my-editor
+    export GWT_EDITOR=my-editor STUB_EXIT=3
+
+    PATH="$TEST_DIR/stubs:$PATH" run gwt --open test/eng-9010-exit
+    assert $state equals 3
+
+    # The second run takes the existing-worktree path
+    PATH="$TEST_DIR/stubs:$PATH" run gwt --open test/eng-9010-exit
+    assert $state equals 3
+    cleanup_test_repo
+}
+
+@test 'gwt --open opens nothing when the worktree cannot be created' {
+    create_test_repo
+    create_stub_editors my-editor
+    export GWT_EDITOR=my-editor
+
+    # Git refuses a branch name that contains ".."
+    PATH="$TEST_DIR/stubs:$PATH" run gwt --open feature/bad..name
+
+    assert $state equals 1
+    assert "$output" contains "Failed to create worktree"
+    assert "$(editor_log)" same_as "none"
+    cleanup_test_repo
+}
+
+@test 'gwt without --open starts no editor' {
+    create_test_repo
+    create_stub_editors my-editor
+    export GWT_EDITOR=my-editor
+
+    PATH="$TEST_DIR/stubs:$PATH" run gwt test/eng-9011-plain
+    assert $state equals 0
+    PATH="$TEST_DIR/stubs:$PATH" run gwt test/eng-9011-plain
+    assert $state equals 0
+
+    assert "$(editor_log)" same_as "none"
+    cleanup_test_repo
+}
+
+@test 'gwt --help and the short usage mention --open and GWT_EDITOR' {
+    create_test_repo
+
+    run gwt --help
+    assert "$output" contains "--open"
+    assert "$output" contains "GWT_EDITOR"
+    run gwt
+    assert "$output" contains "--open"
+    assert "$output" contains "GWT_EDITOR"
+    cleanup_test_repo
+}
+
+@test '_gwt completion offers --open and -o' {
+    assert "$functions[_gwt]" contains "{--open,-o}"
+}
