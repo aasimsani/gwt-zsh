@@ -1918,7 +1918,8 @@ _gwt_prune() {
     local line extracted_path candidate
     while IFS= read -r line; do
         [[ -z "$line" ]] && continue
-        extracted_path="${line#[●○] }"
+        # A [●○] pattern never matches without a UTF-8 locale, so this strips up to the first space.
+        extracted_path="${line#* }"
         extracted_path="${extracted_path%% \(*}"
         local matched=false
         for candidate in "${worktree_paths[@]}"; do
