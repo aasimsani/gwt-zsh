@@ -1,0 +1,41 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  zunit:
+    name: zunit (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install zsh
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y zsh
+
+      - name: Install zunit and revolver
+        run: |
+          fetch() {
+            git init -q "$RUNNER_TEMP/$1"
+            git -C "$RUNNER_TEMP/$1" fetch -q --depth 1 "https://github.com/$2" "$3"
+            git -C "$RUNNER_TEMP/$1" checkout -q FETCH_HEAD
+          }
+          fetch zunit zunit-zsh/zunit bce183c39a3b51a3dd838835516a37222aad921f # v0.8.2
+          fetch revolver molovo/revolver ab9ba797f423c66335fb86b529e6a203a86461a7 # v0.2.4
+          (cd "$RUNNER_TEMP/zunit" && zsh build.zsh)
+          mkdir "$RUNNER_TEMP/bin"
+          install -m 755 "$RUNNER_TEMP/zunit/zunit" "$RUNNER_TEMP/revolver/revolver" "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Run tests
+        run: zunit --tap

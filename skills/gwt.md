@@ -22,9 +22,11 @@ $ARGUMENTS
 | `gwt --root` | `gwt ...` | Navigate to main worktree (ultimate root) |
 | `gwt --info` | `gwt -i` | Show current worktree's stack relationships |
 | `gwt --list` | | List all worktrees with hierarchy indicators |
-| `gwt --prune` | | Interactive multi-select worktree cleanup |
+| `gwt --prune` | | Interactive multi-select worktree cleanup, warns about unmerged commits |
+| `gwt --prune --delete-branch` | | Also delete the branches (type the name to delete an unmerged one) |
 | `gwt --config` | | Configure directories to auto-copy to new worktrees |
 | `gwt --copy-config-dirs <dir>` | | Copy directory when creating worktree |
+| `gwt --link-config-dirs <dir>` | | Symlink directory from main worktree when creating worktree |
 | `gwt --list-copy-dirs` | | List configured copy directories |
 | `gwt --version` | | Show version |
 | `gwt --update` | | Self-update from GitHub |
@@ -37,7 +39,8 @@ Worktrees are created as sibling directories:
 
 - **Linear ticket branches** (`*/eng-XXXX-*`): extracts ticket number → `../repo-eng-1045`
 - **Regular branches**: first 3 words of branch name → `../repo-add-new-dashboard`
-- If the worktree already exists, gwt just cd's into it.
+- If a worktree already has the branch checked out, `gwt` just cd's into it.
+- If the path is taken by anything else, `gwt` names the conflict and offers the next free path (`../repo-eng-1045-2`). Without an interactive terminal it creates nothing and exits 1.
 
 ## Common Workflows
 
@@ -66,7 +69,8 @@ gwt ...                            # Back to main
 
 ### Clean up
 ```bash
-gwt --prune                        # Interactive multi-select deletion
+gwt --prune                        # Interactive multi-select deletion (keeps branches)
+gwt --prune --delete-branch        # Also delete the branches
 gwt --list                         # See all worktrees with hierarchy
 ```
 
@@ -76,12 +80,19 @@ gwt --config                       # Interactive setup
 export GWT_COPY_DIRS=".vscode,.env"  # Or set in .zshrc
 ```
 
+### Config directory linking
+```bash
+gwt --link-config-dirs .vscode feature/x  # Share one .vscode with the main worktree
+export GWT_LINK_DIRS=".vscode"       # Or set in .zshrc
+```
+
 ## Environment Variables
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `GWT_MAIN_BRANCH` | `main` | Default base branch for new worktrees |
 | `GWT_COPY_DIRS` | (empty) | Comma-separated directories to auto-copy |
+| `GWT_LINK_DIRS` | (empty) | Comma-separated directories to auto-symlink from the main worktree |
 | `GWT_ALIAS` | `wt` | Command alias (`""` to disable) |
 | `GWT_NO_FZF` | (unset) | Set to `1` to disable fzf menus |
 | `GWT_POST_CREATE_CMD` | (empty) | Command to run after worktree creation |
