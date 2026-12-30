@@ -19,7 +19,8 @@ A Zsh plugin (`gwt.plugin.zsh`, ~1250 lines) that wraps `git worktree` with smar
 | `gwt --root` | `gwt ...` | Navigate to main worktree (ultimate root) |
 | `gwt --info` | `gwt -i` | Show current worktree's stack relationships |
 | `gwt --list` | | List all worktrees with hierarchy indicators |
-| `gwt --prune` | | Interactive multi-select worktree cleanup |
+| `gwt --prune` | | Interactive multi-select worktree cleanup, warns about unmerged commits |
+| `gwt --prune --delete-branch` | | Also delete the branches (type the name to delete an unmerged one) |
 | `gwt --config` | | Configure directories to auto-copy to new worktrees |
 | `gwt --copy-config-dirs <dir>` | | Copy specific directory when creating worktree |
 | `gwt --link-config-dirs <dir>` | | Symlink specific directory from main worktree when creating worktree |
@@ -34,7 +35,8 @@ Worktrees are created as sibling directories with auto-generated names:
 
 - **Linear ticket branches** (`*/eng-XXXX-*`): extracts ticket number → `../repo-eng-1045`
 - **Regular branches**: first 3 words of branch name → `../repo-add-new-dashboard`
-- If worktree already exists, `gwt` just cd's into it.
+- If a worktree already has the branch checked out, `gwt` just cd's into it.
+- If the path is taken by anything else, `gwt` names the conflict and offers the next free path (`../repo-eng-1045-2`). Without an interactive terminal it creates nothing and exits 1.
 
 ## Architecture
 

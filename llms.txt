@@ -21,7 +21,8 @@ gwt-zsh is a Zsh plugin that wraps `git worktree` with smart automatic naming, w
 - `gwt --root` / `gwt ...`: Navigate to main worktree
 - `gwt --info` / `gwt -i`: Show stack info for current worktree
 - `gwt --list`: List all worktrees with hierarchy
-- `gwt --prune`: Interactive multi-select worktree cleanup
+- `gwt --prune`: Interactive multi-select worktree cleanup, warns about unmerged commits
+- `gwt --prune --delete-branch`: Also delete the branches (type the name to delete an unmerged one)
 - `gwt --config`: Configure directories to auto-copy to new worktrees
 - `gwt --version`: Show version
 - `gwt --update`: Self-update

@@ -61,6 +61,23 @@ create_test_repo() {
     source "$REPO_ROOT/gwt.plugin.zsh"
 }
 
+# Helper to create a bare clone of a test repo and enter it
+# Usage: create_bare_repo [path below $TEST_DIR]
+create_bare_repo() {
+    create_test_repo
+    # Git reports resolved paths, and macOS temp directories are behind a symlink
+    PARENT_DIR="${TEST_DIR:A}"
+    BARE_DIR="$PARENT_DIR/${1:-repo.git}"
+    git clone -q --bare "$REPO_DIR" "$BARE_DIR"
+    cd "$BARE_DIR"
+}
+
+# Helper to run gwt in this shell, so a test can check $PWD
+# The "||" turns off zunit's errexit, which gwt never runs under in a real shell
+gwt_quiet() {
+    gwt "$@" &>/dev/null || true
+}
+
 # Helper to cleanup test repo
 cleanup_test_repo() {
     # Restore original HOME
@@ -70,4 +87,35 @@ cleanup_test_repo() {
         cd "$REPO_DIR" && git worktree prune 2>/dev/null || true
     fi
     _safe_rm_rf "$TEST_DIR"
+}
+
+# Helper to run gwt in this shell without a terminal, so a test can check $PWD.
+# Sets $output and $state like zunit's run does.
+gwt_here() {
+    state=0
+    gwt "$@" > "$TEST_DIR/gwt-output" 2>&1 < /dev/null || state=$?
+    output=$(<"$TEST_DIR/gwt-output")
+}
+
+# Helper to run gwt in a real terminal and type an answer to its prompt.
+# Sets $output, $state and $final_dir (the directory gwt ended in).
+gwt_in_terminal() {
+    local answer="$1" ignored
+    shift
+    zmodload zsh/zpty
+    zpty gwt_tty _gwt_terminal_body "${(@q)@}"
+    zpty -w gwt_tty "$answer"
+    while zpty -r gwt_tty ignored; do :; done
+    zpty -d gwt_tty
+    output=$(<"$TEST_DIR/gwt-output")
+    state=$(<"$TEST_DIR/gwt-state")
+    final_dir=$(<"$TEST_DIR/gwt-pwd")
+}
+
+_gwt_terminal_body() {
+    export GWT_UI_BACKEND=plain
+    gwt_status=0
+    gwt "$@" > "$TEST_DIR/gwt-output" 2>&1 || gwt_status=$?
+    print -r -- "$PWD" > "$TEST_DIR/gwt-pwd"
+    print -r -- "$gwt_status" > "$TEST_DIR/gwt-state"
 }
