@@ -1,0 +1,18 @@
+#!/usr/bin/env zunit
+
+# Tests for scripts/startup_benchmark.zsh
+
+@test 'Startup benchmark reports a time with and without compinit' {
+    run zsh "$REPO_ROOT/scripts/startup_benchmark.zsh" 1
+
+    # The timings vary by machine, so only the shape of each row is checked
+    assert "$output" matches '.*without compinit +median +[0-9]+\.[0-9]+ ms.*'
+    assert "$output" matches '.* with compinit +median +[0-9]+\.[0-9]+ ms.*'
+}
+
+@test 'Startup benchmark rejects a sample count that is not a positive integer' {
+    run zsh "$REPO_ROOT/scripts/startup_benchmark.zsh" abc
+
+    assert $state equals 2
+    assert "$output" contains "Usage:"
+}
