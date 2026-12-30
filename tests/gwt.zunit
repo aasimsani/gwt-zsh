@@ -3954,7 +3954,7 @@ EOF
     git checkout -q -b remote-only-branch
     echo "remote content" > remote-file.txt
     git add remote-file.txt
-    git commit -q -m "remote commit"
+    git -c user.name="Test User" -c user.email="test@test.com" commit -q -m "remote commit"
 
     cd "$REPO_DIR"
     git remote add origin "$remote_dir"

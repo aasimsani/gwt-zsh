@@ -8,6 +8,9 @@ REPO_ROOT="${0:A:h:h:h}"
 # The user's global git config must not affect the tests (commit signing can fail, for example).
 export GIT_CONFIG_GLOBAL=/dev/null
 
+# gwt prefers XDG_CONFIG_HOME over $HOME, so a set value would bypass the temporary HOME below.
+unset XDG_CONFIG_HOME
+
 # Suppress migration warning during tests
 _GWT_MIGRATE_WARNED=1
 
