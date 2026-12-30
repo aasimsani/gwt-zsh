@@ -36,7 +36,8 @@ Worktrees are created as sibling directories:
 
 - **Linear ticket branches** (`*/eng-XXXX-*`): extracts ticket number → `../repo-eng-1045`
 - **Regular branches**: first 3 words of branch name → `../repo-add-new-dashboard`
-- If the worktree already exists, gwt just cd's into it.
+- If a worktree already has the branch checked out, `gwt` just cd's into it.
+- If the path is taken by anything else, `gwt` names the conflict and offers the next free path (`../repo-eng-1045-2`). Without an interactive terminal it creates nothing and exits 1.
 
 ## Common Workflows
 

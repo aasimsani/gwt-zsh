@@ -64,7 +64,18 @@ gwt --help
   # Creates: ../myrepo-add-new-dashboard
   ```
 
-`gwt` always `cd`s into the worktree after creation. If the worktree already exists, it just `cd`s into it.
+`gwt` always `cd`s into the worktree after creation. If a worktree already has the branch checked out, `gwt` just `cd`s into it.
+
+Two branches can map to the same path, such as `me/eng-7-first` and `me/eng-7-second`. If the path is taken by another branch, a detached HEAD or a directory that is not a worktree, `gwt` says what is there and offers the next free path:
+
+```
+$ gwt me/eng-7-second
+Error: /code/myrepo-eng-7 already exists and is a worktree for branch 'me/eng-7-first', not 'me/eng-7-second'
+Free path: /code/myrepo-eng-7-2
+  ❯ Create the worktree at the free path? (y/N):
+```
+
+If you answer no, or if there is no interactive terminal, `gwt` creates nothing and exits with status 1.
 
 ## Installation
 

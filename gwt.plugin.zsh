@@ -255,7 +255,7 @@ _gwt_ui_confirm() {
     local backend=$(_gwt_ui_backend)
     case "$backend" in
         gum)
-            gum confirm "$msg"
+            gum confirm --default=false "$msg"
             ;;
         *)
             print -Pn "  %F{$GWT_COLOR_PRIMARY}❯%f $msg (y/N): " >&2
@@ -917,6 +917,93 @@ _gwt_doctor() {
 # =============================================================================
 # Worktree Registry Functions (for querying dependents)
 # =============================================================================
+
+# Print what the worktree at a path has checked out
+# Usage: _gwt_worktree_head <path>
+# Returns: refs/heads/<branch>, or the commit when HEAD is detached, or nothing
+#          when the path is not a worktree of this repository
+_gwt_worktree_head() {
+    local target="$1"
+    # Git keeps listing a deleted worktree, even after another directory takes its place
+    [[ -e "$target/.git" ]] || return 0
+
+    local line head="" matched=false
+    while IFS= read -r line; do
+        case "$line" in
+            worktree\ *)
+                # -ef also matches when the paths differ only by case or a symlink
+                [[ "${line#worktree }" -ef "$target" ]] && matched=true || matched=false
+                ;;
+            HEAD\ *) $matched && head="${line#HEAD }" ;;
+            branch\ *) $matched && head="${line#branch }" ;;
+        esac
+    done < <(git worktree list --porcelain)
+
+    if [[ -n "$head" && "$head" != refs/* ]]; then
+        # Git reports a worktree as detached while it rebases or bisects a branch
+        local git_dir=$(git -C "$target" rev-parse --absolute-git-dir)
+        local file ref
+        for file in rebase-merge/head-name rebase-apply/head-name BISECT_START; do
+            [[ -f "$git_dir/$file" ]] || continue
+            ref="refs/heads/${$(<"$git_dir/$file")#refs/heads/}"
+            git show-ref --verify --quiet "$ref" && head="$ref" && break
+        done
+    fi
+    print -r -- "$head"
+}
+
+# Find the worktree that already holds the requested branch, tag or commit
+# Usage: _gwt_find_worktree <name> <default_path>
+# Returns: the worktree's path, or nothing
+_gwt_find_worktree() {
+    local name="$1"
+    local default_path="$2"
+    local ref="refs/heads/$name"
+    local line wt_path
+
+    # for-each-ref also matches branches below <name>/, so compare the whole ref
+    while IFS= read -r line; do
+        wt_path="${line#"$ref" }"
+        if [[ "$wt_path" != "$line" && -e "$wt_path/.git" ]]; then
+            print -r -- "$wt_path"
+            return 0
+        fi
+    done < <(git for-each-ref --format='%(refname) %(worktreepath)' "$ref")
+
+    local head=$(_gwt_worktree_head "$default_path")
+    [[ -z "$head" ]] && return 0
+    if [[ "$head" == "$ref" ]]; then
+        print -r -- "$default_path"
+    elif ! git show-ref --verify --quiet "$ref" && \
+         [[ "$(git rev-parse --verify --quiet "$name^{commit}")" == "$head" ]]; then
+        print -r -- "$default_path"
+    fi
+}
+
+# Explain why a path cannot be used and offer the free path next to it
+# Usage: _gwt_offer_free_path <name> <occupied_path> <free_path>
+# Returns: 0 when the user accepts, 1 when they decline or there is no terminal
+_gwt_offer_free_path() {
+    local name="$1"
+    local occupied_path="$2"
+    local free_path="$3"
+    local head=$(_gwt_worktree_head "$occupied_path")
+    local occupant
+    case "$head" in
+        "") occupant="is not a worktree of this repository" ;;
+        refs/heads/*) occupant="is a worktree for branch '${head#refs/heads/}', not '$name'" ;;
+        *) occupant="is a worktree at detached HEAD $(git rev-parse --short "$head"), not '$name'" ;;
+    esac
+
+    # print -P can run a $(...) inside a branch name, so these lines use print -r
+    print -r -- "Error: $occupied_path already exists and $occupant" >&2
+    print -r -- "Free path: $free_path" >&2
+    if [[ ! -t 0 ]]; then
+        print -r -- "No interactive terminal, so nothing was created. Run this command in a terminal to use the free path." >&2
+        return 1
+    fi
+    _gwt_ui_confirm "Create the worktree at the free path?"
+}
 
 # Add a worktree to the central registry
 # Usage: _gwt_registry_add <worktree_name> <base_branch> <base_path>
@@ -2258,12 +2345,28 @@ LISTHELP
 
     local worktree_path="$repo_parent/$repo_name-$worktree_suffix"
 
-    # Check if worktree already exists
-    if [[ -d "$worktree_path" ]]; then
-        echo "Worktree already exists at $worktree_path"
+    # Check if a worktree for this branch already exists
+    local existing_path=$(_gwt_find_worktree "$branch_name" "$worktree_path")
+    if [[ -n "$existing_path" ]]; then
+        print -r -- "Worktree already exists at $existing_path"
         echo "Changing to existing worktree..."
-        cd "$worktree_path"
-        return 0
+        cd "$existing_path"
+        return
+    fi
+
+    # Something else is at the target path, so offer the next free one
+    if [[ -d "$worktree_path" ]]; then
+        local n=2
+        local -a registered=("${(@f)$(git worktree list --porcelain)}")
+        while [[ -e "$worktree_path-$n" || -L "$worktree_path-$n" ]] || \
+              (( ${registered[(Ie)worktree $worktree_path-$n]} )); do
+            (( n++ ))
+        done
+        _gwt_offer_free_path "$branch_name" "$worktree_path" "$worktree_path-$n" || return 1
+
+        # The registry finds worktrees by directory name, so both must change
+        worktree_suffix="$worktree_suffix-$n"
+        worktree_path="$worktree_path-$n"
     fi
 
     _gwt_ui_header "Creating worktree..."
