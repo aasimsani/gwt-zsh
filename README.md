@@ -292,6 +292,31 @@ gwt ...   # Goes to main (ultimate root, skipping all intermediates)
 - `gwt ..` - When you need to go back one level to the parent branch
 - `gwt ...` - When you need to return to the original repo root, regardless of depth
 
+### Bare Repositories
+
+gwt detects a bare repo and creates its worktrees next to the bare directory:
+
+```bash
+git clone --bare <url> repo.git
+cd repo.git
+gwt main       # Creates and enters ../repo-main
+gwt feature    # Creates and enters ../repo-feature
+```
+
+| Layout | Worktrees go to | `gwt ...` goes to |
+|--------|-----------------|-------------------|
+| `code/repo.git` | `code/repo-<suffix>` | `code/repo.git` |
+| `project/.bare`, with a `project/.git` file that contains `gitdir: ./.bare` | `project/project-<suffix>` | `project/` |
+
+All commands work from the bare directory and from its worktrees. In the bare directory, `--stack` uses the branch that `HEAD` names. Copied directories and `.gwt/post-create.sh` then come from the main branch's worktree, because the bare directory has no files.
+
+An older gwt version could break a bare repo by setting `core.bare = false`. Run `gwt --repair` in the repo to fix it.
+
+**Limits:**
+- gwt treats a bare repo stored as `project/.git` as a normal repo.
+- `git clone --bare` doesn't track branches that are pushed later. To track them, run `git config remote.origin.fetch "+refs/heads/*:refs/remotes/origin/*"`.
+- gwt reads a repo's own `.gwt/config` inside its worktrees, but not in the bare directory.
+
 ### Listing Worktrees
 
 ```bash
